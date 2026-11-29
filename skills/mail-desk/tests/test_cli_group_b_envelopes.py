@@ -132,6 +132,7 @@ class MailDeskCliGroupBEnvelopeTests(unittest.TestCase):
             envelope = self.assert_envelope(stdout, "move_and_patch")
             self.assertTrue(envelope["success"])
             self.assertTrue(envelope["data"]["mailbox"]["copy_completed"])
+            self.assertFalse(envelope["data"]["mailbox"]["move_completed"])
             self.assertTrue(envelope["data"]["mailbox"]["target_verified"])
             self.assertTrue(envelope["data"]["index"]["updated"])
             self.assertEqual(2, run_himalaya.call_count)
@@ -150,10 +151,10 @@ class MailDeskCliGroupBEnvelopeTests(unittest.TestCase):
             self.assertFalse(envelope["success"])
             self.assertEqual("PartialFailure", envelope["state"])
             self.assertTrue(envelope["data"]["mailbox"]["copy_completed"])
+            self.assertFalse(envelope["data"]["mailbox"]["move_completed"])
             self.assertTrue(envelope["data"]["mailbox"]["target_verified"])
             self.assertFalse(envelope["data"]["index"]["updated"])
             self.assertEqual("index", envelope["data"]["failure_phase"])
-
             with patched_himalaya(V1MailboxTransport()), patch.object(MOVE_AND_PATCH, "load_final_index", return_value=index_item), patch.object(MOVE_AND_PATCH, "run_himalaya"), patch.object(MOVE_AND_PATCH, "verify_in_target_folder", side_effect=RuntimeError("verification unavailable")), patch.object(MOVE_AND_PATCH, "upsert_final_index_entry") as upsert:
                 code, stdout, _ = self.invoke_module(MOVE_AND_PATCH, "mail_desk_move_and_patch.py", arguments)
             self.assertEqual(1, code)
@@ -163,6 +164,7 @@ class MailDeskCliGroupBEnvelopeTests(unittest.TestCase):
             self.assertEqual("verify", envelope["data"]["failure_phase"])
             self.assertEqual("verify", envelope["error"]["details"]["phase"])
             self.assertTrue(envelope["data"]["mailbox"]["copy_completed"])
+            self.assertFalse(envelope["data"]["mailbox"]["move_completed"])
             self.assertFalse(envelope["data"]["mailbox"]["target_verified"])
             upsert.assert_not_called()
 
@@ -199,12 +201,48 @@ class MailDeskCliGroupBEnvelopeTests(unittest.TestCase):
 
         self.assertEqual(0, code, stderr)
         self.assertTrue(envelope["success"])
+        self.assertTrue(envelope["data"]["mailbox"]["move_completed"])
+        self.assertFalse(envelope["data"]["mailbox"]["copy_completed"])
         self.assertTrue(envelope["data"]["mailbox"]["target_verified"])
         self.assertTrue(envelope["data"]["index"]["updated"])
         upsert.assert_called_once()
         payload = upsert.call_args[0][1]
         self.assertEqual("Projects/Test", payload["final_folder"])
         self.assertEqual(new_envelope_id, payload["envelope_id"])
+
+    def test_move_and_patch_refuses_the_v1_emulation_on_gmail(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            index_path = root / "final-location-index.json"
+            arguments = ["--message-id", "<move@example.test>", "--target-folder", "Projects/Test", "--index", str(index_path)]
+            index_item = {"items": {"move@example.test": {"final_folder": "INBOX", "envelope_id": "11"}}}
+            transport = V1MailboxTransport()
+            with patched_himalaya(transport) as (_module, config, _executable):
+                config.write_text(
+                    '[accounts.demo]\nbackend = "gmail"\ndefault = true\n',
+                    encoding="utf-8",
+                )
+                with patch.object(
+                    MOVE_AND_PATCH, "load_final_index", return_value=index_item
+                ), patch.object(MOVE_AND_PATCH, "run_himalaya") as run_himalaya, patch.object(
+                    MOVE_AND_PATCH, "upsert_final_index_entry"
+                ) as upsert:
+                    code, stdout, stderr = self.invoke_module(
+                        MOVE_AND_PATCH, "mail_desk_move_and_patch.py", arguments
+                    )
+            self.assertEqual(1, code, stderr)
+            envelope = self.assert_envelope(stdout, "move_and_patch")
+            self.assertFalse(envelope["success"])
+            self.assertEqual("move", envelope["data"]["failure_phase"])
+            self.assertEqual("move", envelope["error"]["details"]["phase"])
+            self.assertEqual(
+                "himalaya_move_unsupported",
+                envelope["error"]["details"]["reason_code"],
+            )
+            self.assertFalse(envelope["data"]["mailbox"]["copy_completed"])
+            self.assertFalse(envelope["data"]["mailbox"]["move_completed"])
+            run_himalaya.assert_not_called()
+            upsert.assert_not_called()
 
     def test_himalaya_human_json_argument_and_manifest_contracts(self):
         with patch.object(HIMALAYA_CLIENT, "op_list_folders", return_value=[{"name": "INBOX"}]):

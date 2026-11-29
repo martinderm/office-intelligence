@@ -59,18 +59,21 @@ from core.attachments import (
 from core.himalaya import (
     DEFAULT_SEARCH_OVERALL_DEADLINE_SECONDS,
     PROFILE_V3,
+    HimalayaInvocationError,
     collect_v3_envelope_pages,
     decode_v3_envelope_output,
     decode_v3_mailbox_output,
     fetch_raw_message_eml,
     get_single_email_details,
     profile_of,
+    resolve_himalaya_backend_type,
     resolve_himalaya_profile_or_none,
     run_himalaya,
     search_mailbox,
     validate_v3_max_pages,
     verify_in_target_folder,
 )
+from core.himalaya_profile import MOVE_UNSUPPORTED_REASON
 
 
 ACTION = "himalaya_client"
@@ -521,7 +524,10 @@ def op_move_message(
     adapter never falls back to copy+delete there, because v3 ``copy`` is only
     ``partial`` on Gmail/JMAP backends and a copy+delete could remove the target
     copy as well.  Without a native move the byte-identical v1 trip stays
-    ``message copy`` -> verify -> ``message delete``.
+    ``message copy`` -> verify -> ``message delete`` — except on a Gmail/JMAP
+    account, where the emulation fails closed with ``himalaya_move_unsupported``
+    before any mailbox command.  Any other or unprovable backend keeps the v1
+    trip, because it is not a proven partial-copy backend.
     """
     profile = resolve_himalaya_profile_or_none()
     if profile is not None and getattr(profile, "name", None) == PROFILE_V3:
@@ -530,6 +536,14 @@ def op_move_message(
             source_folder=source_folder,
             target_folder=target_folder,
             account=account,
+        )
+
+    backend = resolve_himalaya_backend_type(account)
+    if backend in ("gmail", "jmap"):
+        raise HimalayaInvocationError(
+            MOVE_UNSUPPORTED_REASON,
+            "The v1 copy+delete move emulation is disabled for Gmail/JMAP because "
+            "copy is only partial there; no mailbox command was sent.",
         )
 
     copy_res = op_copy_message(
@@ -577,7 +591,9 @@ def _op_move_message_native(
     ``get_single_email_details`` maps onto the existing detail fields.  The
     verification reuses ``verify_in_target_folder``.  No ``message copy``/
     ``message delete`` is sent: a v3 move failure propagates unchanged and the
-    verification never runs after a failed move.
+    verification never runs after a failed move.  Without an authoritative
+    Message-ID the move is refused (``himalaya_move_unverified``) before any
+    mailbox write, because the target could not be proven.
     """
     raw_eml = fetch_raw_message_eml(envelope_id, folder=source_folder, account=account)
     details = get_single_email_details(
@@ -592,13 +608,19 @@ def _op_move_message_native(
     mid = reported_id or None
     subj = details.get("subject", "")
 
+    if mid is None:
+        # No authoritative Message-ID means the target cannot be proven; the move
+        # is therefore never sent (fail closed before any mailbox write).
+        raise HimalayaInvocationError(
+            "himalaya_move_unverified",
+            "The message has no authoritative Message-ID; no move was sent.",
+        )
+
     run_himalaya(
         ["message", "move", target_folder, str(envelope_id), "-f", source_folder],
         account=account,
     )
-    new_id = None
-    if mid:
-        new_id = verify_in_target_folder(target_folder, mid, subject=subj, account=account)
+    new_id = verify_in_target_folder(target_folder, mid, subject=subj, account=account)
 
     return {
         "source_folder": source_folder,

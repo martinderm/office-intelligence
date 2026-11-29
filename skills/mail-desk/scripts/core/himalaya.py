@@ -345,11 +345,14 @@ def resolve_himalaya_downloads_dir(
         return None
 
 
-def _resolve_himalaya_downloads_dir(
-    account: str | None,
-    *,
+#: Sentinel of :func:`_select_himalaya_account`: the requested selection is unprovable.
+_NO_ACCOUNT_SELECTED = object()
+
+
+def _load_himalaya_config_document(
     config_path: str | Path | None,
-) -> str | None:
+) -> dict[str, Any] | None:
+    """Read the effective Himalaya TOML config; ``None`` when unreadable/invalid."""
     try:
         import tomllib
     except ImportError:
@@ -373,26 +376,96 @@ def _resolve_himalaya_downloads_dir(
         return None
     if not isinstance(document, dict):
         return None
+    return document
 
+
+def _select_himalaya_account(document: dict[str, Any], account: str | None) -> Any:
+    """Select one account like the CLI: explicit name, else the unique default.
+
+    Returns the account name, ``None`` when no account dimension is configured,
+    or :data:`_NO_ACCOUNT_SELECTED` when the selection is ambiguous or unknown.
+    """
     accounts = document.get("accounts")
     account_map = accounts if isinstance(accounts, dict) else {}
     if account is not None:
         if account not in account_map:
-            return None
-        selected_account: str | None = account
-    elif account_map:
+            return _NO_ACCOUNT_SELECTED
+        return account
+    if account_map:
         defaults = [
             name
             for name, settings in account_map.items()
             if isinstance(settings, dict) and settings.get("default") is True
         ]
         if len(defaults) != 1:
-            return None
-        selected_account = defaults[0]
-    else:
-        # No account dimension is configured: the global key is the only value.
-        selected_account = None
+            return _NO_ACCOUNT_SELECTED
+        return defaults[0]
+    # No account dimension is configured: the global keys are the only values.
+    return None
 
+
+def resolve_himalaya_backend_type(
+    account: str | None = None,
+    *,
+    config_path: str | Path | None = None,
+) -> str | None:
+    """Return the selected account's Himalaya backend type, or ``None``.
+
+    Reads only the ``backend`` key of the effective Himalaya config (TOML).  The
+    account selection mirrors :func:`resolve_himalaya_downloads_dir`: an explicit
+    ``account`` must match an ``[accounts.<name>]`` key exactly, otherwise
+    exactly one account with ``default = true`` is required.  The account's own
+    ``backend`` wins; the global ``backend`` applies only when no accounts table
+    exists at all.  A missing, unreadable or invalid config, an unprovable
+    selection, or a non-string/blank value returns ``None``.
+
+    The function is total: any unexpected exception returns ``None`` and no
+    configuration content is logged.
+    """
+    try:
+        return _resolve_himalaya_backend_type(account, config_path=config_path)
+    except Exception:  # noqa: BLE001 - an unprovable config never changes a write
+        return None
+
+
+def _resolve_himalaya_backend_type(
+    account: str | None,
+    *,
+    config_path: str | Path | None,
+) -> str | None:
+    document = _load_himalaya_config_document(config_path)
+    if document is None:
+        return None
+    selected_account = _select_himalaya_account(document, account)
+    if selected_account is _NO_ACCOUNT_SELECTED:
+        return None
+
+    if selected_account is not None:
+        accounts = document.get("accounts")
+        settings = accounts.get(selected_account) if isinstance(accounts, dict) else None
+        value = settings.get("backend") if isinstance(settings, dict) else None
+    else:
+        value = document.get("backend")
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    return normalized or None
+
+
+def _resolve_himalaya_downloads_dir(
+    account: str | None,
+    *,
+    config_path: str | Path | None,
+) -> str | None:
+    document = _load_himalaya_config_document(config_path)
+    if document is None:
+        return None
+    selected_account = _select_himalaya_account(document, account)
+    if selected_account is _NO_ACCOUNT_SELECTED:
+        return None
+
+    accounts = document.get("accounts")
+    account_map = accounts if isinstance(accounts, dict) else {}
     account_settings = (
         account_map.get(selected_account) if selected_account is not None else None
     )

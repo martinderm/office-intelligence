@@ -457,6 +457,103 @@ class V1MoveFallbackTests(unittest.TestCase):
         self.assertEqual("target-77", result["target_envelope_id"])
 
 
+class V1MoveBackendGuardTests(unittest.TestCase):
+    """The v1 copy+delete emulation is refused on Gmail/JMAP before any write."""
+
+    def test_v1_move_on_gmail_and_jmap_refuses_named_before_any_command(self) -> None:
+        for backend in ("gmail", "jmap"):
+            with self.subTest(backend=backend):
+                transport = V1MailboxTransport()
+                with patched_himalaya(transport) as (_module, config, _executable):
+                    config.write_text(
+                        f'[accounts.demo]\nbackend = "{backend}"\n', encoding="utf-8"
+                    )
+                    with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                        client.op_move_message("41", "INBOX", "Archive", account="demo")
+                self.assertEqual(
+                    "himalaya_move_unsupported", raised.exception.reason_code
+                )
+                self.assertEqual(
+                    [],
+                    mailbox_commands(transport),
+                    "no copy/delete/move may be sent on Gmail/JMAP",
+                )
+
+    def test_v3_move_on_gmail_still_uses_the_native_move(self) -> None:
+        transport = V3MailboxTransport()
+        transport.add_envelope(
+            "INBOX", v3_envelope("41", message_id="Case@example.org", subject="Alt")
+        )
+        transport.register_eml("41", minimal_eml("Case@example.org"))
+        with patched_himalaya(transport) as (_module, config, _executable):
+            config.write_text('[accounts.demo]\nbackend = "gmail"\n', encoding="utf-8")
+            result = client.op_move_message("41", "INBOX", "Archive", account="demo")
+        names = [parse_command(argv).name for argv in mailbox_commands(transport)]
+        self.assertIn("message move", names, "the guard protects only the emulation")
+        self.assertNotIn("message copy", names)
+        self.assertNotIn("message delete", names)
+        self.assertEqual("native", result["move_mode"])
+        self.assertTrue(result["verified"])
+
+    def test_v1_move_on_imap_keeps_the_copy_verify_delete_trip(self) -> None:
+        transport = V1MailboxTransport()
+        commands: list[list[str]] = []
+        verifications: list[str] = []
+
+        def run(command, **_kwargs):
+            commands.append(list(command))
+            return ""
+
+        def verify(folder, _message_id, **_kwargs):
+            verifications.append(folder)
+            if folder == "Archive":
+                return "target-77" if verifications.count("Archive") > 1 else None
+            return "41"
+
+        with patched_himalaya(transport) as (_module, config, _executable):
+            config.write_text('[accounts.demo]\nbackend = "imap"\n', encoding="utf-8")
+            with patch.object(
+                client,
+                "get_single_email_details",
+                return_value={"message_id": "Case@example.org", "subject": "Alt"},
+            ), patch.object(client, "verify_in_target_folder", side_effect=verify), patch.object(
+                client, "run_himalaya", side_effect=run
+            ):
+                result = client.op_move_message(
+                    "41", "INBOX", "Archive", account="demo"
+                )
+        names = [parse_command(command).name for command in commands]
+        self.assertIn("message copy", names, f"imap keeps the v1 trip: {names!r}")
+        self.assertIn("message delete", names, f"imap keeps the v1 trip: {names!r}")
+        self.assertLess(names.index("message copy"), names.index("message delete"))
+        self.assertEqual("copy_delete", result["move_mode"])
+        self.assertTrue(result["deleted_from_source"])
+
+
+class V3MoveMessageIdTests(unittest.TestCase):
+    """A native move needs the authoritative Message-ID before it is sent."""
+
+    def test_v3_move_without_an_authoritative_message_id_fails_closed(self) -> None:
+        transport = V3MailboxTransport()
+        transport.add_envelope(
+            "INBOX", v3_envelope("41", message_id=None, subject="Alt")
+        )
+        transport.register_eml(
+            "41", b"Subject: Alt\r\nTo: grace@example.org\r\n\r\nSynthetischer Text\r\n"
+        )
+        with patched_himalaya(transport):
+            with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                client.op_move_message("41", "INBOX", "Archive", account="demo")
+        self.assertEqual("himalaya_move_unverified", raised.exception.reason_code)
+        names = [parse_command(argv).name for argv in mailbox_commands(transport)]
+        for forbidden in ("message move", "message copy", "message delete"):
+            self.assertNotIn(forbidden, names)
+        self.assertEqual(
+            ["41"], [entry["id"] for entry in transport.state["INBOX"]]
+        )
+        self.assertEqual([], transport.state["Archive"])
+
+
 class V3ThreadMapTests(unittest.TestCase):
     """The skip accelerator is derived from the listing and never fails the scan."""
 

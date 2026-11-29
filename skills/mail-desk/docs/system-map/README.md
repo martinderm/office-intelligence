@@ -3261,7 +3261,15 @@ Message-ID/Subject verifiziert, kein `message copy`/`message delete`); ein
 v3-Fehler propagiert und wird nie durch Copy+Delete emuliert (Gmail/JMAP: `copy`
 ist nur `partial`). Ohne nativen Move bleibt der v1-Trip
 Copy → Verify → Delete (`move_mode: "copy_delete"`) und
-`mail_desk_move_and_patch` führt dort seine zwei Kommandos byte-gleich aus.
+`mail_desk_move_and_patch` führt dort seine zwei Kommandos byte-gleich aus — auf
+einem Gmail/JMAP-Account verweigert der Adapter diese Emulation jedoch vor jedem
+Kommando mit `himalaya_move_unsupported`; `resolve_himalaya_backend_type` liest
+dafür den `backend` des gewählten Accounts aus der Himalaya-Config (fehlend,
+ungültig oder unklar ⇒ `None`, dann bleibt der v1-Trip). Ein nativer Move ohne
+autoritative Message-ID bricht mit `himalaya_move_unverified` vor dem Kommando
+ab. `mail_desk_move_and_patch` meldet im `mailbox`-Block `move_completed: true`
+für den nativen Move und setzt `copy_completed` nur für den v1-Trip; die
+Verify-Fehlermeldung nennt entsprechend „moved" bzw. „copied".
 `message delete` bedeutet für einen Nicht-Trash-Ordner „moved to Trash"
 (`deleted: true`), auf dem Trash-Ordner ist es endgültig; `modes/execute` löst
 den Trash-Ordner vor dem Delete über `resolve_trash_folder` (v3-Rolle `trash`,

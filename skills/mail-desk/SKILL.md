@@ -390,8 +390,13 @@ danach über die Message-ID-/Subject-Verifikation im Zielordner; `message copy`
 und `message delete` laufen dort **nicht**. Ein v3-Move-Fehler propagiert und
 wird nie still durch Copy+Delete emuliert (v3 `copy` ist auf Gmail/JMAP nur
 `partial`). Ohne nativen Move bleibt der v1-Trip Copy → Verify → Delete
-byte-identisch. `message delete` bedeutet für einen Nicht-Trash-Ordner „moved to
-Trash"; auf dem Trash-Ordner ist es endgültig.
+byte-identisch — außer auf einem **Gmail/JMAP**-Account: dort liest der Adapter
+den `backend` des gewählten Accounts aus der Himalaya-Config und bricht mit
+`himalaya_move_unsupported` vor jedem Copy/Delete/Move-Kommando ab. Ein nativer
+Move ohne autoritative Message-ID bricht mit `himalaya_move_unverified` vor dem
+Kommando ab. `mail_desk_move_and_patch` meldet `move_completed` für den nativen
+Move und `copy_completed` nur für den v1-Trip. `message delete` bedeutet für
+einen Nicht-Trash-Ordner „moved to Trash"; auf dem Trash-Ordner ist es endgültig.
 
 ### Ungesendete Draft-API (`save-draft`, `delete-draft`, `replace-draft`)
 

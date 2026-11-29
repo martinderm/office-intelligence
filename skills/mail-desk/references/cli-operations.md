@@ -595,10 +595,18 @@ Message-ID-/Subject-Verifikation im Zielordner belegt, und es wird **kein**
 `message copy`/`message delete` gesendet. Scheitert der v3-Move, propagiert der
 Fehler und wird nie still emuliert (v3 `copy` ist auf Gmail/JMAP nur `partial`;
 Copy+Delete könnte die Zielkopie mitlöschen). Ohne nativen Move bleibt der
-v1-Trip Copy → Verify → Delete byte-identisch. `delete` bedeutet für einen
-**Nicht-Trash**-Ordner „moved to Trash" (`deleted: true`), auf dem Trash-Ordner
-(`-f Trash` bzw. aufgelöste Trash-Rolle) endgültig; das Ergebnis behält seine
-Form (`folder`, `envelope_id`, `deleted`) ohne `disposition`-Feld.
+v1-Trip Copy → Verify → Delete byte-identisch — außer auf einem **Gmail/JMAP**-Account:
+`resolve_himalaya_backend_type` liest den `backend` des gewählten Accounts aus der
+Himalaya-Config, und der Adapter bricht dort mit `himalaya_move_unsupported`
+**vor** jedem Copy/Delete/Move-Kommando ab. Unbekannte oder nicht beweisbare
+Backend-Typen behalten den v1-Trip (bewusst kein Gmail/JMAP). Ein nativer Move
+ohne autoritative Message-ID bricht mit `himalaya_move_unverified` vor dem
+Kommando ab. `mail_desk_move_and_patch` meldet im `mailbox`-Block
+`move_completed` für den nativen Move und `copy_completed` nur für den v1-Trip.
+`delete` bedeutet für einen **Nicht-Trash**-Ordner „moved to Trash"
+(`deleted: true`), auf dem Trash-Ordner (`-f Trash` bzw. aufgelöste Trash-Rolle)
+endgültig; das Ergebnis behält seine Form (`folder`, `envelope_id`, `deleted`)
+ohne `disposition`-Feld.
 
 `inspect_attachments` exportiert die Nachricht read-only als RFC-822-Quelle und
 liefert ausschließlich validierte, an Account, Message-ID, Folder, Envelope-ID und

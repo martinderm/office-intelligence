@@ -35,6 +35,7 @@ PROBE_TIMEOUT_SECONDS = 5
 VERSION_UNSUPPORTED_REASON = "himalaya_version_unsupported"
 UNAVAILABLE_REASON = "himalaya_unavailable"
 EXPUNGE_UNSUPPORTED_REASON = "himalaya_expunge_unsupported"
+MOVE_UNSUPPORTED_REASON = "himalaya_move_unsupported"
 COMMAND_UNSUPPORTED_REASON = "himalaya_command_unsupported"
 SEARCH_QUERY_UNSUPPORTED_REASON = "himalaya_search_query_unsupported"
 FLAG_UNSUPPORTED_REASON = "himalaya_flag_unsupported"

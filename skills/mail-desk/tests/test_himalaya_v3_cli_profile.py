@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -319,6 +320,85 @@ class ProfileInvariantTests(unittest.TestCase):
         self.assertEqual("demo", argv[account_index + 1])
         self.assertGreater(account_index, config_index + 1, "global -a must follow -c <path>")
         self.assertLess(account_index, subcommand_index, "global -a must precede the subcommand")
+
+
+class BackendTypeResolutionTests(unittest.TestCase):
+    """The Gmail/JMAP move guard reads the backend of the selected account.
+
+    The resolution mirrors ``resolve_himalaya_downloads_dir``: an explicit
+    account must exist, otherwise exactly one ``default = true`` account is
+    needed, and no account table means the global key is the only value.  Any
+    missing/unreadable/invalid configuration is total and resolves ``None``.
+    """
+
+    def test_explicit_account_backend_is_read(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            for configured in ("gmail", "jmap"):
+                with self.subTest(backend=configured):
+                    config = Path(temporary) / f"{configured}.toml"
+                    config.write_text(
+                        f'[accounts.demo]\nbackend = "{configured}"\n',
+                        encoding="utf-8",
+                    )
+                    self.assertEqual(
+                        configured,
+                        himalaya.resolve_himalaya_backend_type("demo", config_path=config),
+                    )
+
+    def test_default_account_supplies_the_backend_without_a_name(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "config.toml"
+            config.write_text(
+                '[accounts.demo]\nbackend = "gmail"\ndefault = true\n'
+                '[accounts.second]\nbackend = "imap"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                "gmail",
+                himalaya.resolve_himalaya_backend_type(config_path=config),
+            )
+
+    def test_an_unknown_or_missing_account_resolves_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "config.toml"
+            config.write_text('[accounts.demo]\nbackend = "gmail"\n', encoding="utf-8")
+            self.assertIsNone(
+                himalaya.resolve_himalaya_backend_type("other", config_path=config)
+            )
+            self.assertIsNone(
+                himalaya.resolve_himalaya_backend_type(config_path=config),
+                "an account table without a unique default resolves nothing",
+            )
+
+    def test_global_backend_applies_only_without_an_account_table(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            global_only = Path(temporary) / "global.toml"
+            global_only.write_text('backend = "imap"\n', encoding="utf-8")
+            self.assertEqual(
+                "imap",
+                himalaya.resolve_himalaya_backend_type(config_path=global_only),
+            )
+            mixed = Path(temporary) / "mixed.toml"
+            mixed.write_text(
+                'backend = "imap"\n[accounts.demo]\n', encoding="utf-8"
+            )
+            self.assertIsNone(
+                himalaya.resolve_himalaya_backend_type("demo", config_path=mixed),
+                "a global backend must not stand in for an account without one",
+            )
+
+    def test_missing_or_invalid_config_returns_none(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            self.assertIsNone(
+                himalaya.resolve_himalaya_backend_type(
+                    "demo", config_path=Path(temporary) / "absent.toml"
+                )
+            )
+            broken = Path(temporary) / "broken.toml"
+            broken.write_text("not = [valid", encoding="utf-8")
+            self.assertIsNone(
+                himalaya.resolve_himalaya_backend_type("demo", config_path=broken)
+            )
 
 
 if __name__ == "__main__":  # pragma: no cover - manual invocation only

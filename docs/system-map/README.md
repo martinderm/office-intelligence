@@ -212,7 +212,13 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    lösen das Profil über die gecachte Probe auf und verweigern mit
    `himalaya_expunge_unsupported` vor jedem Write). Ein Move läuft unter v3
    **nativ** (`message move -f <src> -t <tgt> <id>`) mit Zielverifikation und ohne
-   Copy+Delete-Emulation; der v1-Trip bleibt byte-identisch. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
+   Copy+Delete-Emulation; der v1-Trip bleibt byte-identisch. Die v1-Emulation
+   verweigert auf einem **Gmail/JMAP**-Account (`resolve_himalaya_backend_type`
+   liest den `backend` des gewählten Accounts) vor jedem Kommando mit
+   `himalaya_move_unsupported`; ein nativer Move ohne autoritative Message-ID
+   verweigert mit `himalaya_move_unverified`. `mail_desk_move_and_patch` meldet
+   `move_completed` für den nativen Move und `copy_completed` nur für den
+   v1-Trip. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
    `references`), v3-Suchwerte werden pimdir-konform gequotet (`subject:"…"`), und
    der v1-CRLF-Kompensator des stdin-APPEND entfällt unter v3. Der Adapter ist
    hermetisch getestet, ohne Live-Mailbox-Nachweis.
