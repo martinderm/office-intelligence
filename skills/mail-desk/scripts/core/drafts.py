@@ -42,8 +42,11 @@ no silent fallback to a hard-coded folder name.
 Deletion never performs a UID MOVE: it marks the message ``\\Deleted`` in place
 (``flag add deleted`` -- Himalaya 1.2.0's ``message delete`` would *move* a
 non-trash message to the trash folder) and then expunges the folder
-(``folder expunge``).  Himalaya v3 has **no in-place expunge**, so under the
-resolved v3 profile ``delete_draft`` and ``replace_draft`` refuse before any
+(``folder expunge``).  Himalaya v3 has **no ID-selective expunge**:
+``imap expunge <MAILBOX>`` is IMAP-only and acts mailbox-wide (every
+``\\Deleted`` message of that mailbox, foreign ones included), and ``message
+delete`` inside the trash folder is permanent.  So under the resolved v3
+profile ``delete_draft`` and ``replace_draft`` refuse before any
 write-shaped command with ``himalaya_expunge_unsupported`` (they never degrade to
 ``message delete``/move-to-Trash).  ``replace_draft`` appends the replacement draft first and
 only then deletes the old one; the crash window between the two steps (both
@@ -189,23 +192,24 @@ ATTACHMENTS_UNSPECIFIED: Any = object()
 def _raise_if_expunge_unsupported() -> None:
     """Fail closed before any write when the resolved profile is Himalaya v3.
 
-    v3 has no in-place expunge (``folder expunge`` is gone; ``message delete``
-    in the trash folder removes a message permanently).  The profile is resolved
-    here through the same bounded, cached ``himalaya --version`` probe the
-    command builder uses; a version probe is not a mailbox command and never
-    reaches ``TransportStats``/``process_starts``.  An unknown or unstartable
-    version fails closed (``himalaya_version_unsupported``/
-    ``himalaya_unavailable``) before any write; ``None`` means no CLI invocation
-    is resolvable at all, where the later command resolution fails closed before
-    a child starts.  Reads are still allowed; the refusal precedes every
-    save/append/flag/delete/expunge and never degrades to a move-to-Trash.
+    v3 has **no ID-selective expunge**: ``imap expunge <MAILBOX>`` is IMAP-only
+    and mailbox-wide, and ``message delete`` inside the trash folder removes a
+    message permanently.  The profile is resolved here through the same bounded,
+    cached ``himalaya --version`` probe the command builder uses; a version probe
+    is not a mailbox command and never reaches ``TransportStats``/
+    ``process_starts``.  An unknown or unstartable version fails closed
+    (``himalaya_version_unsupported``/``himalaya_unavailable``) before any write;
+    ``None`` means no CLI invocation is resolvable at all, where the later command
+    resolution fails closed before a child starts.  Reads are still allowed; the
+    refusal precedes every save/append/flag/delete/expunge and never degrades to a
+    move-to-Trash.
     """
     resolved = himalaya.resolve_himalaya_profile_or_none()
     if resolved is not None and getattr(resolved, "name", None) == PROFILE_V3:
         raise DraftError(
             EXPUNGE_UNSUPPORTED_REASON,
-            "Himalaya v3 has no in-place expunge; deleting a draft is unsupported and no mailbox "
-            "write was started.",
+            "Himalaya v3 has no ID-selective expunge; `imap expunge` is IMAP-only and "
+            "mailbox-wide, and deleting a draft stays unsupported. No mailbox write was started.",
         )
 
 
@@ -323,6 +327,88 @@ def resolve_drafts_folder(
         f"{list(DRAFTS_FOLDER_NAME_CANDIDATES)} present; refusing a hard-coded fallback. "
         f"Available folders: {available[:_MAX_FOLDER_NAMES_IN_ERROR]}",
     )
+
+
+#: RFC 6154 special-use attribute that marks the trash mailbox (v1 catalogs).
+TRASH_SPECIAL_USE_ATTRIBUTE = "\\Trash"
+
+#: v3 ``mailbox list`` role value that marks the trash mailbox.
+TRASH_ROLE = "trash"
+
+#: Conventional trash names accepted as the name tier.
+TRASH_FOLDER_NAME_CANDIDATES = ("Trash",)
+
+#: Documented safe fallback when the catalog carries no trash role/attribute/name.
+TRASH_FOLDER_FALLBACK = "Trash"
+
+#: Bounded reason code for an unreadable folder catalog during trash resolution.
+TRASH_FOLDER_UNRESOLVED_REASON = "trash_folder_unresolved"
+
+
+def _marks_trash(entry: Any) -> bool:
+    """Whether one catalog entry identifies the trash mailbox.
+
+    Two proven spellings count: the v3 ``mailbox list`` ``role`` value
+    ``trash`` and the RFC 6154 ``\\Trash`` special-use token of a v1 catalog.
+    A role is exact: any other role name never resolves the folder.
+    """
+    if not isinstance(entry, dict):
+        return False
+    role = entry.get("role")
+    if isinstance(role, str) and role.strip().lower() == TRASH_ROLE:
+        return True
+    return any(
+        token.strip().lower() == TRASH_SPECIAL_USE_ATTRIBUTE.lower()
+        for token in _special_use_tokens(entry)
+    )
+
+
+def resolve_trash_folder(
+    account: str | None = None,
+    *,
+    folders: Iterable[Any] | None = None,
+) -> str:
+    """Resolve the trash folder from the live catalog before a delete.
+
+    ``folders`` may be passed to reuse an already-fetched catalog; otherwise the
+    live catalog is queried through the profile-aware command map (v1
+    ``folder list -o json`` or v3 ``mailbox list --json``).  The deterministic
+    chain is the v3 ``role: "trash"`` (or the RFC 6154 ``\\Trash`` special-use
+    attribute), then the conventional ``Trash`` name, then the documented safe
+    fallback :data:`TRASH_FOLDER_FALLBACK` -- no caller hard-codes the name.  A
+    failing catalog listing raises a bounded reason error, so the caller can
+    stop before any delete command.
+    """
+    if folders is None:
+        try:
+            folders = list_folders(account=account)
+        except Exception as exc:  # noqa: BLE001 - classified fail-loud boundary
+            himalaya.raise_if_transport_blocked(exc)
+            raise DraftError(
+                TRASH_FOLDER_UNRESOLVED_REASON,
+                "Could not list mailbox folders to resolve the Trash folder: "
+                f"{str(exc)[:300]}",
+            ) from exc
+
+    catalog = list(folders)
+
+    # Tier 1: the v3 role or the RFC 6154 \Trash special-use attribute.
+    for entry in catalog:
+        name = _folder_name(entry)
+        if not name:
+            continue
+        if _marks_trash(entry):
+            return name
+
+    # Tier 2: a conventional trash name present in the catalog.
+    by_lower_name = {_folder_name(entry).strip().lower(): _folder_name(entry) for entry in catalog if _folder_name(entry)}
+    for candidate in TRASH_FOLDER_NAME_CANDIDATES:
+        found = by_lower_name.get(candidate.strip().lower())
+        if found:
+            return found
+
+    # Tier 3: the documented safe fallback (never a silent, unproven role).
+    return TRASH_FOLDER_FALLBACK
 
 
 #: Bounded reason codes of the header / Message-ID validation (always content-free).

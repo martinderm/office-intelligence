@@ -14,8 +14,8 @@ Provided fixtures
 * ``v3_message_view`` / ``v3_raw_payload`` / ``minimal_eml``
 * ``HimalayaTransport`` (version probe only)
 * ``V3MailboxTransport`` (v3.0.0 live schema object, top-level array
-  compatibility shape, paging, mailbox, read view, raw base64, add/copy/delete;
-  v1-only commands fail loudly)
+  compatibility shape, paging, mailbox, read view, raw base64,
+  add/copy/move/delete; v1-only commands fail loudly)
 * ``PopenAdapter`` for the ``_POPEN`` seam
 * ``patched_himalaya`` for a hermetic config/executable/probe bootstrap
 
@@ -87,7 +87,7 @@ _VALUE_FLAGS = frozenset(
 _SUBCOMMAND_HEADS = frozenset({"envelope", "mailbox", "message", "flag", "folder"})
 
 _SUBCOMMAND_TAILS = frozenset(
-    {"list", "search", "read", "add", "copy", "delete", "expunge", "save", "export", "thread"}
+    {"list", "search", "read", "add", "copy", "move", "delete", "expunge", "save", "export", "thread"}
 )
 
 
@@ -456,7 +456,7 @@ def unquote_query_value(value: str) -> str:
 
 
 class V3MailboxTransport(HimalayaTransport):
-    """A stateful, hermetic v3.0.0 CLI: list/search/read/raw/add/copy/delete.
+    """A stateful, hermetic v3.0.0 CLI: list/search/read/raw/add/copy/move/delete.
 
     Folder state is kept as v3 camelCase envelopes.  The default ``envelope
     list`` answer is the **top-level array (compatibility shape)**;
@@ -654,6 +654,26 @@ class V3MailboxTransport(HimalayaTransport):
                 return ""
         raise AssertionError(f"no envelope {envelope_id!r} in mailbox {source!r}")
 
+    def _h_message_move(self, command: Command) -> str:
+        """Move one envelope out of ``-f`` and into ``-t`` with a new id."""
+        source = command.option("-f", "--folder") or ""
+        target = command.option("-t", "--target") or ""
+        envelope_id = command.positionals[-1] if command.positionals else ""
+        moved: dict[str, Any] | None = None
+        for entry in list(self.state.get(source, [])):
+            if str(entry.get("id")) == envelope_id:
+                moved = dict(entry)
+                break
+        if moved is None:
+            raise AssertionError(f"no envelope {envelope_id!r} in mailbox {source!r}")
+        self.state[source] = [
+            entry for entry in self.state.get(source, []) if str(entry.get("id")) != envelope_id
+        ]
+        moved["id"] = str(self._next_id)
+        self._next_id += 1
+        self.state.setdefault(target, []).append(moved)
+        return json.dumps({"id": moved["id"]})
+
     def _h_message_delete(self, command: Command) -> str:
         folder = command.option("-m", "--mailbox") or ""
         envelope_id = command.positionals[-1] if command.positionals else ""
@@ -685,6 +705,7 @@ _V3_HANDLERS: dict[str, Callable[[V3MailboxTransport, Command], str]] = {
     "message read": V3MailboxTransport._h_message_read,
     "message add": V3MailboxTransport._h_message_add,
     "message copy": V3MailboxTransport._h_message_copy,
+    "message move": V3MailboxTransport._h_message_move,
     "message delete": V3MailboxTransport._h_message_delete,
     "flag add": V3MailboxTransport._h_flag_add,
 }

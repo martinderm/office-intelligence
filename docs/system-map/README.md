@@ -206,10 +206,13 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    (`core/himalaya_normalize.py`: Live-Objektform `{envelopes,errors,nextPage,total}`
    von 2026-11-27 mit Pflichtkey `messageId` `string|null`; die Top-Level-Arrayform
    bleibt als Kompatibilitätsform akzeptiert) tragen
-   alle Aufrufstellen; v3 hat kein `envelope thread` (Map aus der Liste) und keinen
-   In-Place-Expunge (`delete_draft`/`replace_draft` lösen das Profil über die
-   gecachte Probe auf und verweigern mit `himalaya_expunge_unsupported` vor jedem
-   Write). Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
+   alle Aufrufstellen; v3 hat kein `envelope thread` (Map aus der Liste) und kein
+   ID-selektives Expunge (`imap expunge <MAILBOX>` ist IMAP-only und mailbox-weit,
+   `message delete` ist nur in Trash endgültig; `delete_draft`/`replace_draft`
+   lösen das Profil über die gecachte Probe auf und verweigern mit
+   `himalaya_expunge_unsupported` vor jedem Write). Ein Move läuft unter v3
+   **nativ** (`message move -f <src> -t <tgt> <id>`) mit Zielverifikation und ohne
+   Copy+Delete-Emulation; der v1-Trip bleibt byte-identisch. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
    `references`), v3-Suchwerte werden pimdir-konform gequotet (`subject:"…"`), und
    der v1-CRLF-Kompensator des stdin-APPEND entfällt unter v3. Der Adapter ist
    hermetisch getestet, ohne Live-Mailbox-Nachweis.

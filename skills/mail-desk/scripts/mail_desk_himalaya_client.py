@@ -65,6 +65,7 @@ from core.himalaya import (
     fetch_raw_message_eml,
     get_single_email_details,
     profile_of,
+    resolve_himalaya_profile_or_none,
     run_himalaya,
     search_mailbox,
     validate_v3_max_pages,
@@ -512,6 +513,25 @@ def op_move_message(
     target_folder: str,
     account: str | None = None,
 ) -> dict[str, Any]:
+    """Move one message, natively under v3 and copy -> verify -> delete under v1.
+
+    Under the resolved v3 profile the move is the native ``message move``
+    (``-f <source> -t <target> <id>``); the target presence is proven through the
+    existing Message-ID/Subject verification.  A v3 failure propagates: the
+    adapter never falls back to copy+delete there, because v3 ``copy`` is only
+    ``partial`` on Gmail/JMAP backends and a copy+delete could remove the target
+    copy as well.  Without a native move the byte-identical v1 trip stays
+    ``message copy`` -> verify -> ``message delete``.
+    """
+    profile = resolve_himalaya_profile_or_none()
+    if profile is not None and getattr(profile, "name", None) == PROFILE_V3:
+        return _op_move_message_native(
+            envelope_id=envelope_id,
+            source_folder=source_folder,
+            target_folder=target_folder,
+            account=account,
+        )
+
     copy_res = op_copy_message(
         envelope_id=envelope_id,
         source_folder=source_folder,
@@ -538,7 +558,58 @@ def op_move_message(
         copy_res["deleted_from_source"] = False
         copy_res["delete_error"] = "Verification in target folder failed; aborting delete from source."
 
+    copy_res["move_mode"] = "copy_delete"
     return copy_res
+
+
+def _op_move_message_native(
+    envelope_id: str,
+    source_folder: str,
+    target_folder: str,
+    account: str | None = None,
+) -> dict[str, Any]:
+    """Move one envelope with the native v3 ``message move`` and verify the target.
+
+    The v3 profile is resolved by the caller through the existing bounded
+    ``--version`` lookup, so no extra mailbox probe runs here.  One
+    ``message read --raw`` supplies the authoritative identity: the raw RFC-822
+    message carries the exact Message-ID spelling and subject, which
+    ``get_single_email_details`` maps onto the existing detail fields.  The
+    verification reuses ``verify_in_target_folder``.  No ``message copy``/
+    ``message delete`` is sent: a v3 move failure propagates unchanged and the
+    verification never runs after a failed move.
+    """
+    raw_eml = fetch_raw_message_eml(envelope_id, folder=source_folder, account=account)
+    details = get_single_email_details(
+        envelope_id,
+        folder=source_folder,
+        account=account,
+        raw_eml=raw_eml,
+    )
+    reported_id = str(details.get("raw_message_id") or details.get("message_id") or "").strip()
+    if reported_id.startswith("<") and reported_id.endswith(">"):
+        reported_id = reported_id[1:-1].strip()
+    mid = reported_id or None
+    subj = details.get("subject", "")
+
+    run_himalaya(
+        ["message", "move", target_folder, str(envelope_id), "-f", source_folder],
+        account=account,
+    )
+    new_id = None
+    if mid:
+        new_id = verify_in_target_folder(target_folder, mid, subject=subj, account=account)
+
+    return {
+        "source_folder": source_folder,
+        "target_folder": target_folder,
+        "source_envelope_id": str(envelope_id),
+        "target_envelope_id": str(new_id) if new_id else None,
+        "message_id": mid,
+        "subject": subj,
+        "verified": bool(new_id),
+        "move_mode": "native",
+    }
 
 
 def op_delete_message(
@@ -546,6 +617,15 @@ def op_delete_message(
     folder: str = "INBOX",
     account: str | None = None,
 ) -> dict[str, Any]:
+    """Delete one message; ``deleted: true`` means "left the source folder".
+
+    ``message delete`` moves a message from a non-trash folder to the resolved
+    trash folder, so for a **non-trash** source ``deleted: true`` means "moved to
+    Trash".  Called with ``-f Trash`` (or the account's trash folder) the same
+    command is **permanent**, because ``message delete`` inside the trash folder
+    is final.  The result keeps its established shape; no disposition field is
+    added.
+    """
     run_himalaya(["message", "delete", str(envelope_id), "-f", folder], account=account)
     return {
         "folder": folder,

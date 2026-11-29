@@ -448,6 +448,146 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertEqual(1, reply.call_count)
         verify.assert_called_once()
 
+    def test_execute_copy_as_move_journals_a_delete_failure_instead_of_swallowing_it(self) -> None:
+        def run_mail(command, **_kwargs):
+            if command[1] == "delete":
+                raise RuntimeError("delete denied")
+            return "ok"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data" / "mail-desk"
+            data_dir.mkdir(parents=True)
+            result = execute_mode.run_execute_mode(
+                approved_execute({"items": [{
+                    "envelope_id": "7", "message_id": "<Case@Example.test>", "subject": "Pilot",
+                    "from": "Pilot <pilot@example.test>", "date": "2026-09-07",
+                    "action": {"type": "copy_as_move", "target_folder": "Projects/Pilot"},
+                    "decision": {},
+                }]}),
+                data_dir=data_dir,
+                dependencies={
+                    "BatchProgressTracker": Mock(), "append_action_log_entry": Mock(),
+                    "auto_resolve_replies_from_sent": Mock(),
+                    "load_final_index": Mock(return_value={"items": {}}),
+                    "run_himalaya": Mock(side_effect=run_mail),
+                    "save_final_index_atomic": Mock(), "sleep": Mock(),
+                    "utc_now_iso": Mock(return_value="now"),
+                    "verify_in_target_folder": Mock(return_value="copied-42"),
+                },
+            )
+            journal = json.loads(
+                (data_dir / "batch-recovery-journal.json").read_text(encoding="utf-8")
+            )
+
+        row = result["results"][0]
+        self.assertFalse(result["ok"])
+        self.assertFalse(row["success"])
+        self.assertIn("delete", row["error"].lower())
+        self.assertIn("delete denied", row["error"])
+        record = next(iter(next(iter(journal["runs"].values()))["items"].values()))
+        phases = [event["phase"] for event in record["phases"]]
+        self.assertIn("copied", phases, "the copy milestone must stay resumable")
+        self.assertIn("verified", phases, "the verified target must stay resumable")
+        self.assertIn("delete_failed", phases, "the delete failure must be journaled")
+        self.assertNotIn("source_deleted", phases, "a failed delete must never journal source_deleted")
+        self.assertTrue(record.get("delete_error"), "the delete error must be durable")
+        self.assertIn("delete denied", str(record["delete_error"]))
+        self.assertIs(False, record.get("deleted_from_source"))
+
+    def test_execute_delete_resolves_the_trash_role_from_the_catalog(self) -> None:
+        catalog = [
+            {"name": "INBOX", "role": None},
+            {"name": "Papierkorb", "role": "trash"},
+            {"name": "Archiv", "role": "archive"},
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data" / "mail-desk"
+            data_dir.mkdir(parents=True)
+            run_mail = Mock(return_value="ok")
+            verify = Mock(return_value="trash-9")
+            list_folders = Mock(return_value=catalog)
+            result = execute_mode.run_execute_mode(
+                approved_execute({"items": [{
+                    "envelope_id": "7", "message_id": "delete@example.test", "subject": "Weg",
+                    "from": "Pilot <pilot@example.test>", "date": "2026-09-07",
+                    "action": {"type": "delete"}, "decision": {},
+                }]}),
+                data_dir=data_dir,
+                dependencies={
+                    "BatchProgressTracker": Mock(), "append_action_log_entry": Mock(),
+                    "auto_resolve_replies_from_sent": Mock(),
+                    "load_final_index": Mock(return_value={"items": {}}),
+                    "run_himalaya": run_mail, "save_final_index_atomic": Mock(),
+                    "sleep": Mock(), "utc_now_iso": Mock(return_value="now"),
+                    "verify_in_target_folder": verify, "list_folders": list_folders,
+                },
+            )
+
+        self.assertTrue(result["ok"], result["results"])
+        list_folders.assert_called()
+        self.assertEqual("Papierkorb", verify.call_args[0][0])
+        self.assertEqual("Papierkorb", result["results"][0]["final_folder"])
+        commands = [call.args[0] for call in run_mail.call_args_list]
+        self.assertEqual(["delete"], [command[1] for command in commands])
+
+    def test_execute_delete_falls_back_to_the_conventional_trash_name(self) -> None:
+        catalog = [{"name": "INBOX", "role": None}, {"name": "Archiv", "role": "archive"}]
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data" / "mail-desk"
+            data_dir.mkdir(parents=True)
+            verify = Mock(return_value="trash-9")
+            result = execute_mode.run_execute_mode(
+                approved_execute({"items": [{
+                    "envelope_id": "7", "message_id": "delete@example.test", "subject": "Weg",
+                    "from": "Pilot <pilot@example.test>", "date": "2026-09-07",
+                    "action": {"type": "delete"}, "decision": {},
+                }]}),
+                data_dir=data_dir,
+                dependencies={
+                    "BatchProgressTracker": Mock(), "append_action_log_entry": Mock(),
+                    "auto_resolve_replies_from_sent": Mock(),
+                    "load_final_index": Mock(return_value={"items": {}}),
+                    "run_himalaya": Mock(return_value="ok"), "save_final_index_atomic": Mock(),
+                    "sleep": Mock(), "utc_now_iso": Mock(return_value="now"),
+                    "verify_in_target_folder": verify,
+                    "list_folders": Mock(return_value=catalog),
+                },
+            )
+
+        self.assertTrue(result["ok"], result["results"])
+        self.assertEqual("Trash", verify.call_args[0][0])
+        self.assertEqual("Trash", result["results"][0]["final_folder"])
+
+    def test_execute_delete_stops_before_the_delete_when_the_catalog_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data" / "mail-desk"
+            data_dir.mkdir(parents=True)
+            run_mail = Mock(return_value="ok")
+            verify = Mock(return_value="trash-9")
+            result = execute_mode.run_execute_mode(
+                approved_execute({"items": [{
+                    "envelope_id": "7", "message_id": "delete@example.test", "subject": "Weg",
+                    "from": "Pilot <pilot@example.test>", "date": "2026-09-07",
+                    "action": {"type": "delete"}, "decision": {},
+                }]}),
+                data_dir=data_dir,
+                dependencies={
+                    "BatchProgressTracker": Mock(), "append_action_log_entry": Mock(),
+                    "auto_resolve_replies_from_sent": Mock(),
+                    "load_final_index": Mock(return_value={"items": {}}),
+                    "run_himalaya": run_mail, "save_final_index_atomic": Mock(),
+                    "sleep": Mock(), "utc_now_iso": Mock(return_value="now"),
+                    "verify_in_target_folder": verify,
+                    "list_folders": Mock(side_effect=RuntimeError("catalog unavailable")),
+                },
+            )
+
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["results"][0]["success"])
+        self.assertIn("catalog unavailable", result["results"][0]["error"])
+        run_mail.assert_not_called()
+        verify.assert_not_called()
+
     def test_execute_copy_verify_escalates_bounded_retry_on_late_attempt(self) -> None:
         """Issue #7/O1: a slow backend may need more than two verification looks.
 

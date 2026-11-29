@@ -44,6 +44,7 @@ from himalaya_v3_fixtures import (  # noqa: E402
     V3MailboxTransport,
     V3_VERSION_OUTPUT,
     HimalayaTransport,
+    assert_v3_command,
     global_prefix,
     patched_himalaya,
     strip_global_prefix,
@@ -262,6 +263,27 @@ class V1ArgvParityTests(unittest.TestCase):
                         prefix + expected_tail,
                         himalaya.build_himalaya_command(list(args), "demo"),
                     )
+
+
+class V3TransferTranslationTests(unittest.TestCase):
+    """``message move`` and ``message copy`` map onto the documented v3 argv."""
+
+    def test_message_move_and_copy_use_the_source_and_target_flags(self) -> None:
+        transport = V3MailboxTransport()
+        with patched_himalaya(transport):
+            move = himalaya.build_himalaya_command(
+                ["message", "move", "Archive", "41", "-f", "INBOX"], "demo"
+            )
+            copy = himalaya.build_himalaya_command(
+                ["message", "copy", "Archive", "41", "-f", "INBOX"], "demo"
+            )
+        assert_v3_command(
+            self, move, ["message", "move", "-f", "INBOX", "-t", "Archive", "41"], require_json=True
+        )
+        assert_v3_command(
+            self, copy, ["message", "copy", "-f", "INBOX", "-t", "Archive", "41"], require_json=True
+        )
+        self.assertEqual([], transport.mailbox_calls, "translation must not start a mailbox command")
 
 
 class ProfileInvariantTests(unittest.TestCase):

@@ -589,6 +589,17 @@ kein Sweep-Ziel, und `nextPage` wird nicht automatisch verfolgt (explizite
 Python-Grenze `max_pages`, Default 1). Details:
 [`backends/himalaya.md`](backends/himalaya.md#v3-json-boundary-live-schema-object-and-accepted-array).
 
+`move` läuft unter dem aufgelösten v3-Profil als **natives** `message move -f
+<Quelle> -t <Ziel> <Envelope-ID>`; die Zielpräsenz wird anschließend über die
+Message-ID-/Subject-Verifikation im Zielordner belegt, und es wird **kein**
+`message copy`/`message delete` gesendet. Scheitert der v3-Move, propagiert der
+Fehler und wird nie still emuliert (v3 `copy` ist auf Gmail/JMAP nur `partial`;
+Copy+Delete könnte die Zielkopie mitlöschen). Ohne nativen Move bleibt der
+v1-Trip Copy → Verify → Delete byte-identisch. `delete` bedeutet für einen
+**Nicht-Trash**-Ordner „moved to Trash" (`deleted: true`), auf dem Trash-Ordner
+(`-f Trash` bzw. aufgelöste Trash-Rolle) endgültig; das Ergebnis behält seine
+Form (`folder`, `envelope_id`, `deleted`) ohne `disposition`-Feld.
+
 `inspect_attachments` exportiert die Nachricht read-only als RFC-822-Quelle und
 liefert ausschließlich validierte, an Account, Message-ID, Folder, Envelope-ID und
 Part-Locator gebundene Kandidaten. Ein optionales `operations[].account` darf nur
@@ -663,16 +674,18 @@ python3 scripts/mail_desk_himalaya_client.py replace-draft 41 -t a@example.org -
   (`flag add deleted`) und entfernt die markierte Nachricht danach mit
   `folder expunge`. `message delete` wird bewusst nicht verwendet: für einen
   Nicht-Trash-Ordner verschiebt Himalaya die Nachricht in den Trash-Ordner.
-  Unter dem aufgelösten v3-Profil gibt es keinen In-Place-Expunge: `delete-draft`
-  und der Pflicht-Löschschritt von `replace-draft` lösen das Profil über dieselbe
-  begrenzte, gecachte `--version`-Probe wie der Kommando-Builder auf (keine
-  Mailbox-Aktion) und brechen **vor jedem Write** mit
+  Himalaya v3 kennt **kein ID-selektives Expunge**: `imap expunge <MAILBOX>`
+  existiert nur für IMAP und wirkt **mailbox-weit** (alle `\Deleted` dieser
+  Mailbox, auch fremde); `message delete` ist nur **in Trash endgültig**. Deshalb
+  lösen `delete-draft` und der Pflicht-Löschschritt von `replace-draft` das
+  Profil über dieselbe begrenzte, gecachte `--version`-Probe wie der
+  Kommando-Builder auf (keine Mailbox-Aktion) und brechen **vor jedem Write** mit
   `himalaya_expunge_unsupported` ab; ein Move-to-Trash als Ersatz ist
   ausgeschlossen. Unbekannte/nicht startbare Versionen stoppen vor dem Write.
   Die verwendeten Kommandos stammen aus der zentralen Versionsmatrix (v1
   unverändert; v3 u. a. `mailbox list`, `envelope list/search` mit `-m`,
   `message read --json`, `message add --mailbox --flag draft`,
-  `message copy -f/-t`, `message delete -m`,
+  `message copy -f/-t`, `message move -f/-t`, `message delete -m`,
   `flag add --flag <flag> -m`; `deleted` ist kein v3-Flag und wird verweigert).
 - **Version und Payload:** Die versionsbewusste Abbildung wählt pro Executable
   genau ein Profil (`1.2.x` → v1, `3.x` → v3); unbekannte/fehlende Versionen

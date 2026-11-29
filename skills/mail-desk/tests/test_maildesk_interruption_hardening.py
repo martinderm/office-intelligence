@@ -1,4 +1,5 @@
 """Regression tests for interrupted and misleading mail-desk runs."""
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -87,13 +88,21 @@ class FailClosedTests(unittest.TestCase):
                     "load_final_index": Mock(return_value={"items": {}}),
                     "run_himalaya": Mock(side_effect=RuntimeError("delete denied")),
                     "save_final_index_atomic": Mock(),
+                    "verify_in_target_folder": Mock(return_value="trash-9"),
+                    "list_folders": Mock(return_value=[{"name": "Trash", "role": "trash"}]),
                 },
+            )
+            journal = json.loads(
+                (data / "batch-recovery-journal.json").read_text(encoding="utf-8")
             )
         self.assertFalse(result["ok"])
         self.assertEqual("fail", result["results"][0]["routing"])
+        self.assertTrue(result["results"][0]["error"])
         log.assert_not_called()
         tracker.fail.assert_called_once()
         tracker.complete.assert_not_called()
+        record = next(iter(next(iter(journal["runs"].values()))["items"].values()))
+        self.assertNotIn("source_deleted", [event["phase"] for event in record["phases"]])
 
 
 class HimalayaEdgeTests(unittest.TestCase):

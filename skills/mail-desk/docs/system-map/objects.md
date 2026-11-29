@@ -302,6 +302,25 @@ Jeder Eintrag unter `entries` erzwingt exakt folgende 17 Felder:
   `verified = "content"`) plus `source` (`path`, `line_endings`, `normalized`, `source_sha256`,
   `normalized_sha256`).
 
+### 5.4b Batch-Recovery-Journal (`batch-recovery-journal.json`) — Delete-Felder
+* **Dateipfad:** `data/mail-desk/batch-recovery-journal.json`
+* **Implementierungsdatei:** [`scripts/core/recovery.py`](../../scripts/core/recovery.py)
+  (`BatchRecoveryJournal`); geschrieben von
+  [`scripts/core/modes/execute.py`](../../scripts/core/modes/execute.py).
+* **Delete-Phasen eines Items:** `delete_started` → `source_deleted` (nur bei Erfolg).
+  Scheitert das Löschen, folgt stattdessen `delete_failed`; der Eintrag trägt dann
+  `delete_error` (Originaltext der Ursache, nicht leer) und
+  `deleted_from_source: false`, und `source_deleted` fehlt. Im
+  `copy_as_move`-Zweig bleiben `copied` und `verified` als resumierbare
+  Meilensteine erhalten.
+* **`copy_as_move`-Delete-Fehler:** Wird nicht mehr verschluckt; `execute` wirft
+  weiter, das Item endet `success: false` mit „delete" plus Originaltext im
+  `error`, und der Lauf statusiert `partial`.
+* **Trash-Auflösung:** `final_folder` eines `delete`-Items ist der aufgelöste
+  Trash-Ordner (`resolve_trash_folder`: v3-Rolle `trash` → v1 `\Trash` →
+  konventioneller Name `Trash` → dokumentierter Fallback `Trash`). Ein scheiternder
+  Katalogabruf bricht vor jedem Delete- und Verifikationskommando ab.
+
 ### 5.5 Replies-Needed-Log (`replies-needed.jsonl`) — Task-Desk-Eingang (Issue #16, doc-only)
 
 * **Dateipfad:** `data/mail-desk/replies-needed.jsonl` (JSON-Lines; nur `execute` **appendet** je Eintrag, `resolve`/Archivierung entfernt aktive Einträge — **nicht** durchgehend append-only)

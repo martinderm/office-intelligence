@@ -24,6 +24,7 @@ from core import (
     upsert_final_index_entry,
     verify_in_target_folder,
 )
+from core.himalaya import PROFILE_V3, resolve_himalaya_profile_or_none
 
 
 ACTION = "move_and_patch"
@@ -144,7 +145,19 @@ def main() -> int:
                 return 2
 
         phase = "copy"
-        run_himalaya(["message", "copy", args.target_folder, str(old_env_id), "-f", source_folder], account=args.account)
+        profile = resolve_himalaya_profile_or_none()
+        native_move = profile is not None and getattr(profile, "name", None) == PROFILE_V3
+        if native_move:
+            # v3 owns a native move (``-f <src> -t <tgt> <id>``).  Copy+delete is
+            # never emulated there: v3 ``copy`` is only ``partial`` on Gmail/JMAP
+            # backends, where a copy+delete can remove the target copy too.
+            phase = "move"
+            run_himalaya(
+                ["message", "move", args.target_folder, str(old_env_id), "-f", source_folder],
+                account=args.account,
+            )
+        else:
+            run_himalaya(["message", "copy", args.target_folder, str(old_env_id), "-f", source_folder], account=args.account)
         copy_completed = True
 
         phase = "verify"
@@ -163,8 +176,9 @@ def main() -> int:
         target_verified = True
         new_env_id = str(new_env_id)
 
-        # Preserve the established best-effort source deletion behavior.
-        if source_folder != args.target_folder:
+        # Preserve the established best-effort source deletion behavior.  Only the
+        # v1 trip deletes from the source; the native v3 move already left it.
+        if not native_move and source_folder != args.target_folder:
             phase = "delete"
             source_delete_attempted = True
             try:
@@ -186,6 +200,7 @@ def main() -> int:
         messages = {
             "lookup": "Mailbox source lookup failed.",
             "copy": "Mailbox copy failed.",
+            "move": "Mailbox move failed.",
             "verify": "Target verification failed after mailbox copy.",
             "delete": "Source deletion failed after target verification.",
             "index": "Final-location index update failed after mailbox work.",
