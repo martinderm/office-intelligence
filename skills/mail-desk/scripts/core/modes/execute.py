@@ -334,7 +334,14 @@ def _execute_with_journal(
                         raise RuntimeError(
                             f"Source delete failed after the verified copy: delete error: {delete_error}"
                         ) from delete_error
-                    journal.transition(record, "source_deleted", final_envelope_id=str(final_env), final_folder=target)
+                    journal.transition(
+                        record,
+                        "source_deleted",
+                        deleted_from_source=True,
+                        delete_error="",
+                        final_envelope_id=str(final_env),
+                        final_folder=target,
+                    )
                     _checkpoint(dependencies, "after_delete", item)
                 routing_ok = True
             elif action_type == "delete":

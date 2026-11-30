@@ -461,13 +461,15 @@ class V1MoveBackendGuardTests(unittest.TestCase):
     """The v1 copy+delete emulation is refused on Gmail/JMAP before any write."""
 
     def test_v1_move_on_gmail_and_jmap_refuses_named_before_any_command(self) -> None:
-        for backend in ("gmail", "jmap"):
+        sections = {
+            "gmail": '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n',
+            "jmap": '[accounts.demo.jmap]\nserver = "https://jmap.example.org"\n',
+        }
+        for backend, body in sections.items():
             with self.subTest(backend=backend):
                 transport = V1MailboxTransport()
                 with patched_himalaya(transport) as (_module, config, _executable):
-                    config.write_text(
-                        f'[accounts.demo]\nbackend = "{backend}"\n', encoding="utf-8"
-                    )
+                    config.write_text(body, encoding="utf-8")
                     with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
                         client.op_move_message("41", "INBOX", "Archive", account="demo")
                 self.assertEqual(
@@ -486,7 +488,10 @@ class V1MoveBackendGuardTests(unittest.TestCase):
         )
         transport.register_eml("41", minimal_eml("Case@example.org"))
         with patched_himalaya(transport) as (_module, config, _executable):
-            config.write_text('[accounts.demo]\nbackend = "gmail"\n', encoding="utf-8")
+            config.write_text(
+                '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n',
+                encoding="utf-8",
+            )
             result = client.op_move_message("41", "INBOX", "Archive", account="demo")
         names = [parse_command(argv).name for argv in mailbox_commands(transport)]
         self.assertIn("message move", names, "the guard protects only the emulation")
@@ -511,7 +516,10 @@ class V1MoveBackendGuardTests(unittest.TestCase):
             return "41"
 
         with patched_himalaya(transport) as (_module, config, _executable):
-            config.write_text('[accounts.demo]\nbackend = "imap"\n', encoding="utf-8")
+            config.write_text(
+                '[accounts.demo.imap]\nserver = "imap.example.org"\n',
+                encoding="utf-8",
+            )
             with patch.object(
                 client,
                 "get_single_email_details",

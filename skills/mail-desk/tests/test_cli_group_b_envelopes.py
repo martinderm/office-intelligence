@@ -219,7 +219,8 @@ class MailDeskCliGroupBEnvelopeTests(unittest.TestCase):
             transport = V1MailboxTransport()
             with patched_himalaya(transport) as (_module, config, _executable):
                 config.write_text(
-                    '[accounts.demo]\nbackend = "gmail"\ndefault = true\n',
+                    "[accounts.demo]\ndefault = true\n"
+                    '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n',
                     encoding="utf-8",
                 )
                 with patch.object(

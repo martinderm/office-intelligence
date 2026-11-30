@@ -325,32 +325,73 @@ class ProfileInvariantTests(unittest.TestCase):
 class BackendTypeResolutionTests(unittest.TestCase):
     """The Gmail/JMAP move guard reads the backend of the selected account.
 
-    The resolution mirrors ``resolve_himalaya_downloads_dir``: an explicit
-    account must exist, otherwise exactly one ``default = true`` account is
-    needed, and no account table means the global key is the only value.  Any
+    Real pimalaya configs rarely carry a string ``backend``: v3 implies the
+    backend through the mailbox table (``[accounts.<n>.gmail]``, ``.jmap``,
+    ``.imap``, ...) and v1 nests ``[accounts.<n>.backend] type = "..."``.  The
+    resolution follows that precedence — string backend, ``backend.type``, then
+    exactly one mailbox section — and keeps the legacy string form working.  The
+    selection mirrors ``resolve_himalaya_downloads_dir``: an explicit account
+    must exist, otherwise exactly one ``default = true`` account is needed, and
+    no account table means the global keys are the only values.  Any
     missing/unreadable/invalid configuration is total and resolves ``None``.
     """
 
-    def test_explicit_account_backend_is_read(self) -> None:
+    def test_a_mailbox_section_names_the_backend(self) -> None:
+        configs = {
+            "gmail": '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n',
+            "jmap": '[accounts.demo.jmap]\nserver = "https://jmap.example.org"\n',
+            "imap": '[accounts.demo.imap]\nserver = "imap.example.org"\n',
+        }
         with tempfile.TemporaryDirectory() as temporary:
-            for configured in ("gmail", "jmap"):
-                with self.subTest(backend=configured):
-                    config = Path(temporary) / f"{configured}.toml"
-                    config.write_text(
-                        f'[accounts.demo]\nbackend = "{configured}"\n',
-                        encoding="utf-8",
-                    )
+            for expected, body in configs.items():
+                with self.subTest(backend=expected):
+                    config = Path(temporary) / f"{expected}.toml"
+                    config.write_text(body, encoding="utf-8")
                     self.assertEqual(
-                        configured,
+                        expected,
                         himalaya.resolve_himalaya_backend_type("demo", config_path=config),
                     )
+
+    def test_a_v1_backend_table_is_read_through_its_type(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "config.toml"
+            config.write_text(
+                '[accounts.demo.backend]\ntype = "imap"\n', encoding="utf-8"
+            )
+            self.assertEqual(
+                "imap",
+                himalaya.resolve_himalaya_backend_type("demo", config_path=config),
+            )
+
+    def test_a_legacy_string_backend_stays_recognized(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "config.toml"
+            config.write_text('[accounts.demo]\nbackend = "gmail"\n', encoding="utf-8")
+            self.assertEqual(
+                "gmail",
+                himalaya.resolve_himalaya_backend_type("demo", config_path=config),
+            )
+
+    def test_two_mailbox_sections_are_ambiguous(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "config.toml"
+            config.write_text(
+                '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n'
+                '[accounts.demo.imap]\nserver = "imap.example.org"\n',
+                encoding="utf-8",
+            )
+            self.assertIsNone(
+                himalaya.resolve_himalaya_backend_type("demo", config_path=config),
+                "two different mailbox sections cannot prove one backend",
+            )
 
     def test_default_account_supplies_the_backend_without_a_name(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "config.toml"
             config.write_text(
-                '[accounts.demo]\nbackend = "gmail"\ndefault = true\n'
-                '[accounts.second]\nbackend = "imap"\n',
+                "[accounts.demo]\ndefault = true\n"
+                '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n'
+                '[accounts.second.imap]\nserver = "imap.example.org"\n',
                 encoding="utf-8",
             )
             self.assertEqual(
@@ -361,7 +402,10 @@ class BackendTypeResolutionTests(unittest.TestCase):
     def test_an_unknown_or_missing_account_resolves_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             config = Path(temporary) / "config.toml"
-            config.write_text('[accounts.demo]\nbackend = "gmail"\n', encoding="utf-8")
+            config.write_text(
+                '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n',
+                encoding="utf-8",
+            )
             self.assertIsNone(
                 himalaya.resolve_himalaya_backend_type("other", config_path=config)
             )
@@ -370,21 +414,30 @@ class BackendTypeResolutionTests(unittest.TestCase):
                 "an account table without a unique default resolves nothing",
             )
 
-    def test_global_backend_applies_only_without_an_account_table(self) -> None:
+    def test_global_keys_apply_only_without_an_account_table(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            global_only = Path(temporary) / "global.toml"
-            global_only.write_text('backend = "imap"\n', encoding="utf-8")
+            global_section = Path(temporary) / "global-section.toml"
+            global_section.write_text(
+                '[gmail]\nuser-id = "demo@example.org"\n', encoding="utf-8"
+            )
+            self.assertEqual(
+                "gmail",
+                himalaya.resolve_himalaya_backend_type(config_path=global_section),
+            )
+            global_string = Path(temporary) / "global-string.toml"
+            global_string.write_text('backend = "imap"\n', encoding="utf-8")
             self.assertEqual(
                 "imap",
-                himalaya.resolve_himalaya_backend_type(config_path=global_only),
+                himalaya.resolve_himalaya_backend_type(config_path=global_string),
             )
             mixed = Path(temporary) / "mixed.toml"
             mixed.write_text(
-                'backend = "imap"\n[accounts.demo]\n', encoding="utf-8"
+                '[accounts.demo]\n[gmail]\nuser-id = "demo@example.org"\n',
+                encoding="utf-8",
             )
             self.assertIsNone(
                 himalaya.resolve_himalaya_backend_type("demo", config_path=mixed),
-                "a global backend must not stand in for an account without one",
+                "a global section must not stand in for an account without one",
             )
 
     def test_missing_or_invalid_config_returns_none(self) -> None:

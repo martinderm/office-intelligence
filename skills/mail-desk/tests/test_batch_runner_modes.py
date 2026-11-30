@@ -494,6 +494,85 @@ class ExecuteModeTests(unittest.TestCase):
         self.assertIn("delete denied", str(record["delete_error"]))
         self.assertIs(False, record.get("deleted_from_source"))
 
+    def test_execute_resume_clears_the_delete_failure_after_a_successful_delete(self) -> None:
+        def delete_denied(command, **_kwargs):
+            if command[1] == "delete":
+                raise RuntimeError("delete denied")
+            return "ok"
+
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = Path(temporary) / "data" / "mail-desk"
+            data_dir.mkdir(parents=True)
+            journal_path = data_dir / "batch-recovery-journal.json"
+            config = approved_execute({"items": [{
+                "envelope_id": "7", "message_id": "<Case@Example.test>", "subject": "Pilot",
+                "from": "Pilot <pilot@example.test>", "date": "2026-09-07",
+                "action": {"type": "copy_as_move", "target_folder": "Projects/Pilot"},
+                "decision": {},
+            }]})
+            dependencies = {
+                "BatchProgressTracker": Mock(), "append_action_log_entry": Mock(),
+                "auto_resolve_replies_from_sent": Mock(),
+                "load_final_index": Mock(return_value={"items": {}}),
+                "save_final_index_atomic": Mock(), "sleep": Mock(),
+                "utc_now_iso": Mock(return_value="now"),
+                "verify_in_target_folder": Mock(return_value="copied-42"),
+            }
+            first = execute_mode.run_execute_mode(
+                config, data_dir=data_dir,
+                dependencies={**dependencies, "run_himalaya": Mock(side_effect=delete_denied)},
+            )
+            first_record = next(
+                iter(next(iter(json.loads(journal_path.read_text(encoding="utf-8"))["runs"].values()))["items"].values())
+            )
+            first_phases = [event["phase"] for event in first_record["phases"]]
+            self.assertFalse(first["ok"])
+            self.assertIn("delete_failed", first_phases)
+            self.assertTrue(first_record.get("delete_error"))
+            self.assertIs(False, first_record.get("deleted_from_source"))
+            self.assertNotIn("source_deleted", first_phases)
+
+            resumed_states: list[dict] = []
+
+            def capture_after_delete(phase, _item):
+                if phase != "after_delete":
+                    return
+                loaded = json.loads(journal_path.read_text(encoding="utf-8"))
+                resumed_states.append(
+                    next(iter(next(iter(loaded["runs"].values()))["items"].values()))
+                )
+
+            second_run = Mock(return_value="ok")
+            second = execute_mode.run_execute_mode(
+                config, data_dir=data_dir,
+                dependencies={
+                    **dependencies,
+                    "run_himalaya": second_run,
+                    "fault_inject": capture_after_delete,
+                },
+            )
+            record = next(
+                iter(next(iter(json.loads(journal_path.read_text(encoding="utf-8"))["runs"].values()))["items"].values())
+            )
+
+        self.assertTrue(second["ok"], second["results"])
+        self.assertEqual(
+            ["delete"],
+            [call.args[0][1] for call in second_run.call_args_list],
+            "a resumed run must never copy the already verified target again",
+        )
+        self.assertEqual(1, len(resumed_states))
+        self.assertEqual("source_deleted", resumed_states[0]["phase"])
+        self.assertIs(True, resumed_states[0]["deleted_from_source"])
+        self.assertEqual("", resumed_states[0]["delete_error"])
+        phases = [event["phase"] for event in record["phases"]]
+        self.assertIn("copied", phases, "the successful copy stays part of the run")
+        self.assertIn("verified", phases, "the verified target stays part of the run")
+        self.assertIn("source_deleted", phases)
+        self.assertIs(True, record.get("deleted_from_source"))
+        self.assertEqual("", record.get("delete_error"))
+        self.assertEqual("complete", record["phase"])
+
     def test_execute_delete_resolves_the_trash_role_from_the_catalog(self) -> None:
         catalog = [
             {"name": "INBOX", "role": None},

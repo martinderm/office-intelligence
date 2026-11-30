@@ -411,13 +411,23 @@ def resolve_himalaya_backend_type(
 ) -> str | None:
     """Return the selected account's Himalaya backend type, or ``None``.
 
-    Reads only the ``backend`` key of the effective Himalaya config (TOML).  The
-    account selection mirrors :func:`resolve_himalaya_downloads_dir`: an explicit
-    ``account`` must match an ``[accounts.<name>]`` key exactly, otherwise
-    exactly one account with ``default = true`` is required.  The account's own
-    ``backend`` wins; the global ``backend`` applies only when no accounts table
-    exists at all.  A missing, unreadable or invalid config, an unprovable
-    selection, or a non-string/blank value returns ``None``.
+    Reads the effective Himalaya config (TOML) and resolves the backend of the
+    selected level (the ``[accounts.<name>]`` table, or the document's global
+    keys when no accounts table exists) in this order:
+
+    1. a string ``backend`` — the legacy v1 shorthand;
+    2. ``backend.type`` — the v1 TOML table;
+    3. exactly one mailbox section among ``gmail``, ``jmap``, ``imap``,
+       ``msgraph``, ``maildir``, ``mbox`` and ``pimdir`` — the form real
+       pimalaya configs use to imply the backend.  ``smtp``/``sendmail`` are
+       transports and never name the mailbox backend.
+
+    Several different mailbox sections are ambiguous and resolve ``None``, as
+    does an unknown or non-string form.  The account selection mirrors
+    :func:`resolve_himalaya_downloads_dir`: an explicit ``account`` must match an
+    ``[accounts.<name>]`` key exactly, otherwise exactly one account with
+    ``default = true`` is required.  The account's own level is authoritative;
+    the global level applies only when no accounts table exists at all.
 
     The function is total: any unexpected exception returns ``None`` and no
     configuration content is logged.
@@ -426,6 +436,42 @@ def resolve_himalaya_backend_type(
         return _resolve_himalaya_backend_type(account, config_path=config_path)
     except Exception:  # noqa: BLE001 - an unprovable config never changes a write
         return None
+
+
+#: TOML table names that name the mailbox backend of a pimalaya config.
+_BACKEND_SECTION_NAMES = (
+    "gmail",
+    "jmap",
+    "imap",
+    "msgraph",
+    "maildir",
+    "mbox",
+    "pimdir",
+)
+
+
+def _normalize_backend_type(value: Any) -> str | None:
+    """Return a trimmed lower-case backend name; ``None`` for unusable values."""
+    if not isinstance(value, str):
+        return None
+    normalized = value.strip().lower()
+    return normalized or None
+
+
+def _backend_type_from_settings(settings: dict[str, Any]) -> str | None:
+    """Resolve one config level by backend value, then by its mailbox section."""
+    backend = settings.get("backend")
+    normalized = _normalize_backend_type(backend)
+    if normalized is not None:
+        return normalized
+    if isinstance(backend, dict):
+        typed = _normalize_backend_type(backend.get("type"))
+        if typed is not None:
+            return typed
+    sections = [name for name in _BACKEND_SECTION_NAMES if name in settings]
+    if len(sections) == 1:
+        return sections[0]
+    return None
 
 
 def _resolve_himalaya_backend_type(
@@ -440,16 +486,13 @@ def _resolve_himalaya_backend_type(
     if selected_account is _NO_ACCOUNT_SELECTED:
         return None
 
-    if selected_account is not None:
-        accounts = document.get("accounts")
-        settings = accounts.get(selected_account) if isinstance(accounts, dict) else None
-        value = settings.get("backend") if isinstance(settings, dict) else None
-    else:
-        value = document.get("backend")
-    if not isinstance(value, str):
+    if selected_account is None:
+        return _backend_type_from_settings(document)
+    accounts = document.get("accounts")
+    settings = accounts.get(selected_account) if isinstance(accounts, dict) else None
+    if not isinstance(settings, dict):
         return None
-    normalized = value.strip().lower()
-    return normalized or None
+    return _backend_type_from_settings(settings)
 
 
 def _resolve_himalaya_downloads_dir(

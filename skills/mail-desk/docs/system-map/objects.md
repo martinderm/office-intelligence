@@ -316,6 +316,10 @@ Jeder Eintrag unter `entries` erzwingt exakt folgende 17 Felder:
 * **`copy_as_move`-Delete-Fehler:** Wird nicht mehr verschluckt; `execute` wirft
   weiter, das Item endet `success: false` mit „delete" plus Originaltext im
   `error`, und der Lauf statusiert `partial`.
+* **Erfolgreicher Resume:** Der `source_deleted`-Übergang übergibt zusätzlich
+  `deleted_from_source: true` und `delete_error: ""`. `transition` merged
+  non-`None`-Details, daher überschreibt der leere String den alten Fehlertext;
+  `copied`/`verified` bleiben unverändert.
 * **Trash-Auflösung:** `final_folder` eines `delete`-Items ist der aufgelöste
   Trash-Ordner (`resolve_trash_folder`: v3-Rolle `trash` → v1 `\Trash` →
   konventioneller Name `Trash` → dokumentierter Fallback `Trash`). Ein scheiternder
