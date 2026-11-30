@@ -279,16 +279,20 @@ snake_case `message_id` variant of the same value:
 ### Batch known-envelope skip over `envelope thread`
 
 The batch scan uses one additional CLI operation to reduce per-envelope logins.
-Under the v1 profile `envelope thread` is used; v3 has no thread command, so the
-same map is derived from one bounded `envelope list` page: `messageId` and
-`inReplyTo` per envelope form the `envelope id -> Message-ID` mapping. The
-loader sends the logical v1 `envelope thread -f <f> -o json`; under v3 the
-central map translates exactly this request into `--json envelope list -m <f>
--s 500`, and the profile carried by the returned output selects the v3 decoder
-(no extra pre-command probe). A malformed array, a schema `errors` entry or a
-paging refusal disables only this accelerator (`{}`); the scan then reads every
-envelope individually.
-With `skip_known` enabled, exactly one
+Under the v1 profile `envelope thread` runs eagerly before candidate listing
+(`skip_known and not _is_active_v3_profile()`), preserving the exact v1
+`['thread', 'list', ...]` call order. Under v3, `_is_active_v3_profile()` skips
+`load_envelope_thread_map()`, and `envelope list` / `envelope search` already
+delivers `messageId` per normalized envelope, so `_scan_unprocessed_emails`
+resolves `v3_envelope_skip_entry(env)` inline from the fetched listing with
+zero `envelope thread` or `-s 500` subprocess starts and zero
+`listing_envelope_thread_map` tracker steps (preserving `skip_known=False`
+no-skip). Direct callers of `load_envelope_thread_map` under v3 continue to
+translate the logical v1 `envelope thread -f <f> -o json` into `--json envelope
+list -m <f> -s 500` via the central map (no extra pre-command probe). A
+malformed array, a schema `errors` entry or a paging refusal disables only this
+accelerator (`{}`); the scan then reads every envelope individually.
+With `skip_known` enabled on v1, exactly one
 `himalaya envelope thread -f <folder> -o json` runs per scan (60 s, no retry).
 Its output is a JSON array of
 `[source, target, weight]` triples (Himalaya's serialized `ThreadedEnvelopes`

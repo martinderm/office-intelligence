@@ -158,6 +158,29 @@ def parse_envelope_thread_map(payload: Any) -> dict[str, EnvelopeThreadEntry]:
     return mapping
 
 
+def v3_envelope_skip_entry(envelope: dict[str, Any]) -> EnvelopeThreadEntry | None:
+    """Return a validated inline skip entry from one normalized v3 envelope, or ``None``.
+
+    Applies the same fail-closed F2 rules as ``_thread_map_from_v3_listing``:
+    decimal non-zero ``id``, ``str`` ``subject``, and a non-empty ``str``
+    ``message_id`` whose normalized value is well-formed.
+    """
+    if not isinstance(envelope, dict):
+        return None
+    if canonical_envelope_id(envelope.get("id")) is None:
+        return None
+    subject = envelope.get("subject")
+    if not isinstance(subject, str):
+        return None
+    raw_mid = envelope.get("message_id")
+    if not isinstance(raw_mid, str):
+        return None
+    normalized = normalize_message_id(raw_mid)
+    if not normalized or not is_well_formed_message_id(f"<{normalized}>"):
+        return None
+    return EnvelopeThreadEntry(normalized, subject)
+
+
 def _thread_map_from_v3_listing(raw: object) -> dict[str, EnvelopeThreadEntry]:
     """Derive the skip map from one v3 ``envelope list --json`` payload.
 
@@ -178,16 +201,7 @@ def _thread_map_from_v3_listing(raw: object) -> dict[str, EnvelopeThreadEntry]:
         envelope_id = canonical_envelope_id(entry.get("id"))
         if envelope_id is None:
             continue
-        message_id = str(entry.get("message_id") or "")
-        subject = entry.get("subject")
-        valid = (
-            isinstance(subject, str)
-            and bool(message_id)
-            and is_well_formed_message_id(f"<{message_id}>")
-        )
-        candidate = (
-            EnvelopeThreadEntry(normalize_message_id(message_id), subject) if valid else None
-        )
+        candidate = v3_envelope_skip_entry(entry)
         if envelope_id not in seen:
             seen[envelope_id] = candidate
             if candidate is not None:
