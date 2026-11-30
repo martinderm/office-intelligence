@@ -209,6 +209,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # list-folders
     subparsers.add_parser("list-folders", parents=[common_parent], help="List all available IMAP mailbox folders.")
 
+    # create-mailbox / ensure-mailbox
+    p_create_mb = subparsers.add_parser(
+        "create-mailbox",
+        aliases=["ensure-mailbox"],
+        parents=[common_parent],
+        help="Create an IMAP mailbox hierarchy idempotently.",
+    )
+    p_create_mb.add_argument("mailbox", type=str, help="Mailbox path to create (e.g. Projects/2026/Alpha).")
+    p_create_mb.add_argument(
+        "--delimiter",
+        type=str,
+        default=None,
+        help="Optional hierarchy delimiter override (defaults to folder delimiter or '/').",
+    )
+
     # list-envelopes
     p_env = subparsers.add_parser("list-envelopes", parents=[common_parent], help="List envelope summaries from a folder.")
     p_env.add_argument("-f", "--folder", type=str, default="INBOX", help="IMAP folder name.")
@@ -374,6 +389,101 @@ def op_list_folders(account: str | None = None) -> list[dict[str, Any]]:
     if "[" in out:
         out = out[out.find("["):]
     return json.loads(out)
+
+
+def _resolve_mailbox_delimiter(folders: list[dict[str, Any]], explicit: str | None) -> str:
+    if explicit is not None:
+        return explicit
+    for entry in folders:
+        if not isinstance(entry, dict):
+            continue
+        for key in ("delim", "delimiter"):
+            val = entry.get(key)
+            if isinstance(val, str) and len(val) == 1 and not val.isspace() and ord(val) >= 32 and val != "\x7f":
+                return val
+    return "/"
+
+
+def op_create_mailbox(
+    mailbox_path: str,
+    account: str | None = None,
+    delimiter: str | None = None,
+) -> dict[str, Any]:
+    """Idempotently create an IMAP mailbox hierarchy for v3 (--parent) or v1."""
+    if not isinstance(mailbox_path, str) or not mailbox_path.strip():
+        raise ValueError("mailbox_path must be a non-empty string.")
+    if any(ch in mailbox_path for ch in ("\r", "\n", "\x00")):
+        raise ValueError("mailbox_path must not contain control characters.")
+    if delimiter is not None:
+        if (
+            not isinstance(delimiter, str)
+            or len(delimiter) != 1
+            or delimiter.isspace()
+            or ord(delimiter) < 32
+            or delimiter == "\x7f"
+        ):
+            raise ValueError("delimiter must be a single non-whitespace, non-control character.")
+
+    raw = run_himalaya(["folder", "list", "-o", "json"], account=account)
+    detected_profile = profile_of(raw)
+    if detected_profile == PROFILE_V3:
+        is_v3 = True
+    elif detected_profile is None and raw.lstrip().startswith("{"):
+        parsed_probe = json.loads(raw)
+        is_v3 = isinstance(parsed_probe, dict) and "mailboxes" in parsed_probe
+    else:
+        is_v3 = False
+
+    if is_v3:
+        folders = decode_v3_mailbox_output(raw)
+    else:
+        raw_slice = raw[raw.find("["):] if "[" in raw else raw
+        folders = json.loads(raw_slice)
+
+    delim = _resolve_mailbox_delimiter(folders, delimiter)
+    segments = mailbox_path.split(delim)
+    if any(not seg or not seg.strip() for seg in segments):
+        raise ValueError(f"Invalid mailbox_path '{mailbox_path}': empty or whitespace-only segment.")
+    if is_v3 and delim != "/" and any("/" in seg for seg in segments):
+        raise ValueError(
+            f"Invalid mailbox_path '{mailbox_path}': Himalaya v3 forbids '/' inside a segment when delim='{delim}'."
+        )
+
+    levels = [delim.join(segments[: idx + 1]) for idx in range(len(segments))]
+    existing_names = {
+        entry["name"]
+        for entry in folders
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+
+    created: list[str] = []
+    already_existing: list[str] = []
+    for idx, prefix in enumerate(levels):
+        if prefix in existing_names:
+            already_existing.append(prefix)
+            continue
+        if is_v3:
+            if idx == 0:
+                cmd = ["folder", "create", segments[0]]
+            else:
+                cmd = ["folder", "create", "--parent", levels[idx - 1], segments[idx]]
+        else:
+            cmd = ["folder", "create", prefix]
+        run_himalaya(cmd, account=account, max_retries=1)
+        created.append(prefix)
+        existing_names.add(prefix)
+
+    return {
+        "mailbox": mailbox_path,
+        "delimiter": delim,
+        "profile": "v3" if is_v3 else "v1",
+        "levels": levels,
+        "created": created,
+        "already_existing": already_existing,
+        "created_count": len(created),
+        "already_existing_count": len(already_existing),
+        "account": account,
+    }
 
 
 def _envelope_list_identity(entry: dict[str, Any]) -> str | int | None:
@@ -1013,6 +1123,19 @@ def execute_manifest(manifest_path: Path, account: str | None = None) -> dict[st
                 raise ValueError("Manifest operation requires an action.")
             if action in ["list_folders", "folders"]:
                 res = op_list_folders(account=acc)
+            elif action in ["create_mailbox", "ensure_mailbox", "createmailbox", "ensuremailbox"]:
+                mailbox_val = op.get("mailbox")
+                if mailbox_val is None:
+                    mailbox_val = op.get("folder")
+                if mailbox_val is None:
+                    mailbox_val = op.get("path")
+                if not isinstance(mailbox_val, str) or not mailbox_val.strip():
+                    raise ValueError(f"{action} requires a non-empty 'mailbox' string.")
+                res = op_create_mailbox(
+                    mailbox_path=mailbox_val,
+                    account=acc,
+                    delimiter=op.get("delimiter"),
+                )
             elif action in ["list_envelopes", "envelopes", "list"]:
                 res = op_list_envelopes(
                     folder=op.get("folder", "INBOX"),
@@ -1207,11 +1330,11 @@ def _manifest_data(result: dict[str, Any]) -> dict[str, Any]:
 # Main CLI Entrypoint
 # ==============================================================================
 
-def main() -> int:
-    raw_argv = sys.argv[1:]
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
     machine_requested = _machine_arguments(raw_argv)
     try:
-        args = parse_args()
+        args = parse_args(argv)
     except SystemExit as exc:
         if exc.code not in (None, 0) and machine_requested:
             _emit_error(
@@ -1258,6 +1381,12 @@ def main() -> int:
 
         if sub == "list_folders":
             result = op_list_folders(account=args.account)
+        elif sub in ("create_mailbox", "ensure_mailbox"):
+            result = op_create_mailbox(
+                mailbox_path=args.mailbox,
+                account=args.account,
+                delimiter=args.delimiter,
+            )
         elif sub == "list_envelopes":
             result = op_list_envelopes(
                 folder=args.folder,

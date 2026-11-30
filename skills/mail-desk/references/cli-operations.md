@@ -561,6 +561,7 @@ Manifest-Shape:
   "account": "BOKU-MARTIN",
   "operations": [
     { "action": "list_folders" },
+    { "action": "create_mailbox", "mailbox": "Projekte/USAGE-NG" },
     { "action": "list_envelopes", "folder": "INBOX", "page_size": 20 },
     { "action": "read", "folder": "INBOX", "envelope_id": "7195" },
     { "action": "inspect_attachments", "folder": "INBOX", "envelope_id": "7195", "expected_message_id": "message@example.org" },
