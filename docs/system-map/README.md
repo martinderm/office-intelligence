@@ -227,7 +227,10 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    ID-selektives Expunge (`imap expunge <MAILBOX>` ist IMAP-only und mailbox-weit,
    `message delete` ist nur in Trash endgültig; `delete_draft`/`replace_draft`
    lösen das Profil über die gecachte Probe auf und verweigern mit
-   `himalaya_expunge_unsupported` vor jedem Write). Ein Move läuft unter v3
+   `himalaya_expunge_unsupported` vor jedem Write). `create-mailbox` /
+   `ensure-mailbox` legt fehlende Ordnerstufen idempotent an (v3 via
+   `mailbox create [--parent <parent>] <name>`, v1 via `folder create <path>`,
+   Delimiter aus Folder-Antwort oder `--delimiter`). Ein Move läuft unter v3
    **nativ** (`message move -f <src> -t <tgt> <id>`) mit Zielverifikation und ohne
    Copy+Delete-Emulation; der v1-Trip bleibt byte-identisch. Die v1-Emulation
    verweigert auf einem **Gmail/JMAP**-Account (`resolve_himalaya_backend_type`

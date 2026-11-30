@@ -3194,6 +3194,8 @@ kaputtes Exit 3 bleibt `himalaya_command_failed` mit `exit_code: 3`.
 
 **Zentrale Abbildung:** `translate_v3_arguments` erzeugt aus derselben logischen
 (v1-förmigen) Anfrage die dokumentierte v3-argv: `mailbox list`;
+`mailbox create [--parent <parent>] <name>` (genutzt von `op_create_mailbox` /
+`create-mailbox` / `ensure-mailbox` für idempotentes stufenweises Anlegen);
 `envelope list/search -m <f> --json` (Paging `-p`, `--page-token`; Suche
 `subject:`/`date:`/`mid:`/`from:`/`to:`/`is:` mit pimdir-Quoting für mehrwortige
 Werte, z. B. `subject:"Rechnung Q4"`, und `--sort oldest-first|newest-first`);

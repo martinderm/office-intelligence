@@ -292,6 +292,24 @@ def _translate_folder(tokens: list[str]) -> list[str]:
     subcommand = tokens[1] if len(tokens) > 1 else ""
     if subcommand == "list":
         return ["--json", "mailbox", "list"]
+    if subcommand == "create":
+        rest = tokens[2:]
+        has_parent_flag = any(token == "--parent" or token.startswith("--parent=") for token in rest)
+        parent, rest = _pop_option(rest, ("--parent",))
+        if has_parent_flag and (parent is None or not parent.strip()):
+            raise ProfileError(
+                COMMAND_UNSUPPORTED_REASON,
+                "A v3 'folder create --parent' requires a non-empty parent mailbox.",
+            )
+        if len(rest) != 1 or rest[0].startswith("-") or not rest[0].strip():
+            raise ProfileError(
+                COMMAND_UNSUPPORTED_REASON,
+                "A v3 'folder create' requires exactly one non-empty mailbox name.",
+            )
+        name = rest[0]
+        if parent is not None:
+            return ["--json", "mailbox", "create", "--parent", parent, name]
+        return ["--json", "mailbox", "create", name]
     if subcommand == "expunge":
         raise ProfileError(
             EXPUNGE_UNSUPPORTED_REASON,

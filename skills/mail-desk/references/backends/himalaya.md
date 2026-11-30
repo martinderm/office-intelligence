@@ -130,6 +130,7 @@ subcommand).
 | Purpose | 1.2.x (logical argv) | 3.x argv |
 | :--- | :--- | :--- |
 | Folder/mailbox list | `folder list -o json` | `--json mailbox list` |
+| Folder/mailbox create | `folder create <path>` | `--json mailbox create [--parent <parent>] <name>` |
 | Envelope list | `envelope list -f <f> -s <n> -o json` | `--json envelope list -m <f> -s <n>` |
 | Paging | `-s <n>` only | `-p/--page <n>`, `--page-token <nextPage>` |
 | Search | `envelope list ... <query>` | `--json envelope search <query> -m <f> [--sort oldest-first\|newest-first]` |
