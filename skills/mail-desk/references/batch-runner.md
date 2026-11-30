@@ -24,7 +24,7 @@ Der Batch-Runner bündelt mehrstufige E-Mail-Verarbeitungsabläufe in **einem Py
    gültige Journal bleibt unverändert erhalten.
 4. **Kontrollierter Einstieg:** Ein Auftrag über N Mails erzeugt zuerst einen
    regelbasierten, hash-gebundenen Manifest-Entwurf (`draft`); erst nach
-   sichtbarer Review führen `execute` und `verify` aus. `pipeline` ist ebenfalls
+   sichtbarer Review führen `execute` und `verify` aus. `pipeline` ist
    nur Vorbereitung: Sie liefert einen Pending-Draft, führt aber weder
    Sent-Synchronisation noch Execute oder Verify aus.
 
@@ -88,7 +88,7 @@ Unter `data/mail-desk/` gelten folgende Standard-Dateinamen:
 `data/mail-desk/batch-manifest.json` bleiben strikt unter `data/mail-desk/`.
 Eine **Kopie** des geschlossenen Recovery-Journals darf nach
 `data/mail-desk/archive/YYYY-Www/` wandern (ISO-Woche wie `resolve`), das Journal
-selbst bleibt. Synthese-Markdown entsteht **ausschließlich** an den
+bleibt. Synthese-Markdown entsteht **ausschließlich** an den
 Handoff-Zielen `memory/references/projects|topics/<decision.id>/…`, nie im
 Workspace-Root oder anderswo.
 
@@ -498,7 +498,7 @@ Handoff.
 
 Der Handler erzeugt ausschließlich `batch-dossier-synthesis.json`. Die
 `source_snapshot` enthält je Mail die normalisierte ID als EVID-Anker, den
-untrusted Betreff als Daten und die bereits geprüften Targets. Eingebetteter
+untrusted Betreff als Daten und die geprüften Targets. Eingebetteter
 Apply-Snapshot, daraus gebildeter Source-Snapshot und Work-Order sind über
 kanonisches UTF-8-JSON (`sort_keys`, Separatoren `,`/`:`, kein NaN)
 SHA-256-gebunden; der Hash sichert die Integrität des eingebetteten Snapshots,
@@ -1290,7 +1290,7 @@ erfunden, der Write ist atomar, read-only `reconcile` berührt sie nicht.
 ### Recovery-Fall: „Target verification failed after copy"
 
 Meldet ein Lauf nach dem Copy „Target verification failed after copy", ist die
-Mailbox-Kopie dennoch bereits erfolgt. Die read-only Diagnose (`reconcile` ohne
+Mailbox-Kopie dennoch erfolgt. Die read-only Diagnose (`reconcile` ohne
 `apply_local_repairs`) zeigt dann `journal_phase: "partial"`, `folder_verified:
 true`, `current_envelope_id: "<neu>"`, `in_index: false` und
 `recovery_state: "needs_local_repair"`. Der korrekte Abschluss ist genau die
@@ -1347,7 +1347,7 @@ Reparaturmanifest `data/mail-desk/batch-reconcile.json`:
 
 - Backend-Location ist immer die nach Routing verifizierte finale Location; nie Quell-/Zwischenlocation speichern.
 - Ohne verifizierte finale Backend-Location kein `upsert-final`; spätere Korrekturen nur über `patch`.
-- JSONL-Batches sind temporäre Input-Artefakte und nie die Source of Truth. Jede Zeile enthält genau einen bereits verifizierten finalen Eintrag.
+- JSONL-Batches sind temporäre Input-Artefakte und nie die Source of Truth. Jede Zeile enthält genau einen verifizierten finalen Eintrag.
 - Nach erfolgreichem Import verwendete `final-index-batch-*.jsonl` löschen.
 - Backend-Verifikation und -Felder stehen in [`backends/gmail.md`](backends/gmail.md)/[`backends/himalaya.md`](backends/himalaya.md), Scriptzugriffsregeln in [`cli-operations.md`](cli-operations.md).
 
