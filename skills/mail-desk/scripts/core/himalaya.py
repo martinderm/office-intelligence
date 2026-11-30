@@ -652,6 +652,22 @@ def _collapse_bounded_text(value: object) -> str:
     return re.sub(r"\s+", " ", value).strip()[:_V3_ERROR_DETAIL_MAX_CHARS]
 
 
+def _load_bounded_v3_stdout_json(stream: bytes | str | None) -> dict[str, Any] | None:
+    """Decode at most 64 KiB of v3 stdout and return a JSON object if valid."""
+    if isinstance(stream, bytes):
+        raw = stream
+    elif isinstance(stream, str):
+        raw = stream.encode("utf-8", errors="replace")
+    else:
+        return None
+    text = _decode_process_stream(raw[:_V3_ERROR_STDOUT_LIMIT_BYTES])
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def _parse_v3_stdout_error(stream: bytes | str | None) -> tuple[str, str] | None:
     """Parse the bounded v3 non-zero error object from child stdout.
 
@@ -665,24 +681,62 @@ def _parse_v3_stdout_error(stream: bytes | str | None) -> tuple[str, str] | None
     Only ``code``/``error`` survive, whitespace-collapsed and bounded;
     ``sources``/``backtrace`` and the raw JSON are never returned or stored.
     """
-    if isinstance(stream, bytes):
-        raw = stream
-    elif isinstance(stream, str):
-        raw = stream.encode("utf-8", errors="replace")
-    else:
-        return None
-    text = _decode_process_stream(raw[:_V3_ERROR_STDOUT_LIMIT_BYTES])
-    try:
-        payload = json.loads(text)
-    except (TypeError, ValueError, RecursionError):
-        return None
-    if not isinstance(payload, dict):
+    payload = _load_bounded_v3_stdout_json(stream)
+    if payload is None:
         return None
     code = _collapse_bounded_text(payload.get("code"))
     message = _collapse_bounded_text(payload.get("error"))
     if not code and not message:
         return None
     return code, message
+
+
+def _parse_v3_partial_listing_error(stream: bytes | str | None) -> dict[str, Any] | None:
+    """Parse bounded v3 Exit Code 3 partial-listing JSON (non-empty ``errors``).
+
+    Extracts only counts and up to 10 collapsed, sanitized error strings; never
+    retains envelope payloads, subjects, or mail bodies.
+    """
+    payload = _load_bounded_v3_stdout_json(stream)
+    if payload is None:
+        return None
+    errors = payload.get("errors")
+    envelopes = payload.get("envelopes")
+    mailboxes = payload.get("mailboxes")
+    if not isinstance(errors, list) or not errors:
+        return None
+    if not isinstance(envelopes, list) and not isinstance(mailboxes, list):
+        return None
+
+    listing_errors: list[str] = []
+    for entry in errors[:10]:
+        if isinstance(entry, dict):
+            text = ""
+            for key in ("message", "error", "kind", "code"):
+                val = entry.get(key)
+                if isinstance(val, str):
+                    candidate = _collapse_bounded_text(val)
+                    if candidate:
+                        text = candidate
+                        break
+            if not text:
+                text = _collapse_bounded_text(json.dumps(entry, ensure_ascii=False))
+        elif isinstance(entry, str):
+            text = _collapse_bounded_text(entry)
+        else:
+            text = _collapse_bounded_text(str(entry))
+        if text:
+            listing_errors.append(text)
+
+    details: dict[str, Any] = {
+        "errors_count": len(errors),
+        "listing_errors": listing_errors,
+    }
+    if isinstance(envelopes, list):
+        details["envelopes_count"] = len(envelopes)
+    if isinstance(mailboxes, list):
+        details["mailboxes_count"] = len(mailboxes)
+    return details
 
 
 #: Reasons raised by the bounded diagnostic capture branch of ``run_himalaya``.
@@ -1810,6 +1864,7 @@ def run_himalaya(
                 err_msg = _decode_process_stream(res.stderr).strip()
                 failure_details: dict[str, Any] = {}
                 if profile_name == PROFILE_V3:
+                    failure_details["exit_code"] = res.returncode
                     # v3 writes its structured error as JSON on stdout and leaves
                     # stderr empty; only the bounded code/error survive.
                     v3_error = _parse_v3_stdout_error(res.stdout)
@@ -1819,8 +1874,25 @@ def run_himalaya(
                             failure_details["himalaya_error_code"] = v3_code
                         if v3_message:
                             failure_details["himalaya_error_message"] = v3_message
-                        failure_details["exit_code"] = res.returncode
                         err_msg = ": ".join(part for part in (v3_code, v3_message) if part)
+                    elif res.returncode == 3:
+                        partial = _parse_v3_partial_listing_error(res.stdout)
+                        if partial is not None:
+                            failure_details.update(partial)
+                            if stats is not None and stats.record_error(
+                                command_class,
+                                "himalaya_partial_listing_error",
+                                duration_ms=duration_ms,
+                                exit_code=res.returncode,
+                                item_scoped=item_scoped,
+                                envelope_id=envelope_id,
+                            ):
+                                raise stats.blocked_error(command_class)
+                            raise HimalayaInvocationError(
+                                "himalaya_partial_listing_error",
+                                f"Himalaya v3 partial listing error (exit code 3): {partial['errors_count']} error(s)",
+                                failure_details,
+                            )
                 # Check for transient connection errors
                 if _is_transient_himalaya_error(err_msg):
                     if stats is not None and stats.record_error(

@@ -78,6 +78,7 @@ from core.himalaya import (
     reset_transport_stats,
     transport_stats_session,
 )
+from core.himalaya_normalize import MAX_V3_PAGES
 from core.known_skip import load_envelope_thread_map, thread_map_hit
 from core.progress import abort_active_trackers
 from core.scan_source_reuse import ScanSourceContext
@@ -117,6 +118,8 @@ def _decode_envelope_pages(
     args: list[str],
     account: str | None,
     timeout: int,
+    *,
+    max_pages: int = MAX_V3_PAGES,
 ) -> list[dict[str, Any]]:
     """Decode one v3 listing (live schema object or compatibility array) with bounded paging."""
     entries, next_page = decode_v3_envelope_output(out)
@@ -124,6 +127,7 @@ def _decode_envelope_pages(
         entries,
         next_page,
         lambda token: run_himalaya(args + ["--page-token", token], account=account, timeout=timeout),
+        max_pages=max_pages,
     )
 
 
@@ -154,6 +158,8 @@ def get_envelopes_list(folder: str, account: str | None = None, max_size: int = 
 
 def get_oldest_envelopes(folder: str, count: int, account: str | None = None) -> list[dict[str, Any]]:
     """Fetch the absolute oldest envelopes from a folder reliably using order by date asc."""
+    last_error: Exception | None = None
+    clean_listing = False
     try:
         args = ["-o", "json", "envelope", "list", "-f", folder, "-s", str(count), "order", "by", "date", "asc"]
         out = run_himalaya(
@@ -164,20 +170,21 @@ def get_oldest_envelopes(folder: str, count: int, account: str | None = None) ->
             purpose="list",
         )
         if profile_of(out) == PROFILE_V3:
-            envs = _decode_envelope_pages(out, args, account, 90)
+            envs = _decode_envelope_pages(out, args, account, 90, max_pages=1)
+            return envs[:count]
+        if "[" in out:
+            out = out[out.find("["):]
+        envs = json.loads(out)
+        if isinstance(envs, list):
+            clean_listing = True
             if envs:
                 return envs[:count]
-        else:
-            if "[" in out:
-                out = out[out.find("["):]
-            envs = json.loads(out)
-            if isinstance(envs, list) and envs:
-                return envs[:count]
     except HimalayaInvocationError as exc:
-        if exc.reason_code == TRANSPORT_BLOCKED_REASON:
+        if exc.reason_code in (TRANSPORT_BLOCKED_REASON, "himalaya_partial_listing_error"):
             raise
-    except Exception:
-        pass
+        last_error = exc
+    except Exception as exc:
+        last_error = exc
 
     # Fallback to window-based slicing if server-side sort is unavailable
     for test_size in [str(count), str(max(count, 150)), "200", "100"]:
@@ -185,22 +192,36 @@ def get_oldest_envelopes(folder: str, count: int, account: str | None = None) ->
             args = ["-o", "json", "envelope", "list", "-f", folder, "-s", test_size]
             out = run_himalaya(args, account=account, timeout=180, max_retries=2, purpose="list")
             if profile_of(out) == PROFILE_V3:
-                envs = _decode_envelope_pages(out, args, account, 180)
+                envs = _decode_envelope_pages(out, args, account, 180, max_pages=1)
+                if not envs:
+                    return []
             else:
                 if "[" in out:
                     out = out[out.find("["):]
                 envs = json.loads(out)
-            if isinstance(envs, list) and envs:
-                slice_count = min(count, len(envs))
-                oldest = envs[-slice_count:]
-                oldest.reverse()
-                return oldest
+            if isinstance(envs, list):
+                clean_listing = True
+                if envs:
+                    slice_count = min(count, len(envs))
+                    oldest = envs[-slice_count:]
+                    oldest.reverse()
+                    return oldest
         except HimalayaInvocationError as exc:
-            if exc.reason_code == TRANSPORT_BLOCKED_REASON:
+            if exc.reason_code in (TRANSPORT_BLOCKED_REASON, "himalaya_partial_listing_error"):
                 raise
+            last_error = exc
             continue
-        except Exception:
+        except Exception as exc:
+            last_error = exc
             continue
+    if not clean_listing and last_error is not None:
+        if isinstance(last_error, HimalayaInvocationError):
+            raise last_error
+        raise HimalayaInvocationError(
+            "himalaya_listing_failed",
+            f"Failed to list envelopes in {folder}: {last_error}",
+            {"folder": folder},
+        )
     return []
 
 
@@ -1958,9 +1979,23 @@ def main() -> int:
                 details=block_details,
             ))
             return 1
-        details: dict[str, Any] = {"exception_type": type(exc).__name__}
+        details: dict[str, Any] = {
+            "exception_type": type(exc).__name__,
+            "reason_code": exc.reason_code,
+        }
+        for key in (
+            "exit_code",
+            "himalaya_error_code",
+            "himalaya_error_message",
+            "errors_count",
+            "envelopes_count",
+            "mailboxes_count",
+            "listing_errors",
+            "folder",
+        ):
+            if key in exc.details:
+                details[key] = exc.details[key]
         if snapshot is not None:
-            details["reason_code"] = exc.reason_code
             details["transport_stats"] = snapshot
         _emit(_failure_envelope(
             str(exc) or exc.reason_code,

@@ -249,8 +249,11 @@ def _summary(args: argparse.Namespace, envelope_path: Path, progress_path: Path,
             data["review_state"] = review.get("state")
             data["execute_request_sha256"] = review.get("execute_request_sha256")
         draft = runner_data.get("draft")
-        if isinstance(draft, dict):
-            data["drafted"] = draft.get("total_drafted")
+        total_drafted = runner_data.get("total_drafted")
+        if total_drafted is None and isinstance(draft, dict):
+            total_drafted = draft.get("total_drafted")
+        if total_drafted is not None:
+            data["drafted"] = total_drafted
         if runner_data.get("executed_count") is not None:
             data["executed_count"] = runner_data.get("executed_count")
         for key in ("recovery_required", "date_windows_synced", "envelopes_examined",
