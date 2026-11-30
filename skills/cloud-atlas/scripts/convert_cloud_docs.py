@@ -991,7 +991,10 @@ def run_ocr_on_pdf(src_abs, dest_abs=None, redo_ocr=False, timeout=120,
     """
     require_local_path(src_abs, "source")
     safe_src = get_safe_path(src_abs)
-    is_inplace = (dest_abs is None or os.path.abspath(dest_abs) == os.path.abspath(src_abs))
+    is_inplace = (
+        dest_abs is None
+        or os.path.normcase(os.path.realpath(dest_abs)) == os.path.normcase(os.path.realpath(src_abs))
+    )
     final_path = src_abs if is_inplace else dest_abs
     final_dir = os.path.dirname(os.path.abspath(final_path))
     os.makedirs(final_dir, exist_ok=True)
@@ -1044,6 +1047,8 @@ def run_ocr_on_pdf(src_abs, dest_abs=None, redo_ocr=False, timeout=120,
         # Keep existing text pages and their tags untouched; only image-only
         # pages are OCR'd.
         cmd.append("--skip-text")
+    if not is_inplace:
+        cmd.append("--invalidate-digital-signatures")
     cmd.extend([safe_src, get_safe_path(target_output)])
 
     try:
