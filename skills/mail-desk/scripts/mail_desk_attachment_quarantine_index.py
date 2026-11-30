@@ -100,20 +100,20 @@ def execute_record(
     return res
 
 
-def main() -> None:
+def _build_parser() -> argparse.ArgumentParser:
     common_parser = argparse.ArgumentParser(add_help=False)
-    common_parser.add_argument("--json", action="store_true", default=True, help="Emit canonical JSON envelope (default: true)")
-    common_parser.add_argument("--no-json", action="store_false", dest="json", help="Emit human-readable output")
-    common_parser.add_argument("--data-dir", type=Path, default=None, help="Explicit data directory")
-    common_parser.add_argument("--workspace-root", type=Path, default=None, help="Explicit workspace root")
-    common_parser.add_argument("--lease-id", type=str, default=None, help="Workspace lock lease ID")
-    common_parser.add_argument("--conversation-id", type=str, default=None, help="Workspace lock conversation ID")
+    common_parser.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Emit canonical JSON envelope (default: true)")
+    common_parser.add_argument("--no-json", action="store_false", dest="json", default=argparse.SUPPRESS, help="Emit human-readable output")
+    common_parser.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS, help="Explicit data directory")
+    common_parser.add_argument("--workspace-root", type=Path, default=argparse.SUPPRESS, help="Explicit workspace root")
+    common_parser.add_argument("--lease-id", type=str, default=argparse.SUPPRESS, help="Workspace lock lease ID")
+    common_parser.add_argument("--conversation-id", type=str, default=argparse.SUPPRESS, help="Workspace lock conversation ID")
 
     parser = argparse.ArgumentParser(
         parents=[common_parser],
         description="Script-based client for attachment-quarantine-index.json.",
     )
-    parser.add_argument("--input", type=Path, default=None, help="Path to JSON file containing payload for record operation")
+    parser.add_argument("--input", type=Path, default=argparse.SUPPRESS, help="Path to JSON file containing payload for record operation")
 
     subparsers = parser.add_subparsers(dest="subcommand")
 
@@ -127,12 +127,33 @@ def main() -> None:
 
     # record
     rec_p = subparsers.add_parser("record", parents=[common_parser], help="Record an analyzed attachment entry into quarantine index")
-    rec_p.add_argument("--input", type=Path, default=None, help="Path to entry JSON file")
+    rec_p.add_argument("--input", type=Path, default=argparse.SUPPRESS, help="Path to entry JSON file")
 
     # reconcile
     subparsers.add_parser("reconcile", parents=[common_parser], help="Perform read-only reconciliation of index against disk and inventory")
 
-    args = parser.parse_args()
+    return parser
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse CLI arguments for attachment-quarantine-index client."""
+    args = _build_parser().parse_args(argv)
+    for attr, default_val in (
+        ("json", True),
+        ("data_dir", None),
+        ("workspace_root", None),
+        ("lease_id", None),
+        ("conversation_id", None),
+        ("input", None),
+    ):
+        if not hasattr(args, attr):
+            setattr(args, attr, default_val)
+    return args
+
+
+def main() -> None:
+    parser = _build_parser()
+    args = parse_args()
 
     # Resolve paths
     ws = args.workspace_root or (Path(os.environ["WORKSPACE_ROOT"]).resolve() if "WORKSPACE_ROOT" in os.environ else None)
