@@ -26,6 +26,10 @@ BUNDLE_ROOT = Path(__file__).resolve().parents[3]
 #: dürfen keine Ticket-Labels tragen.
 OPERATIVE_DOCS = (
     ("skills/mail-desk/SKILL.md",),
+    ("skills/mail-desk/references/injection-barrier.md",),
+    ("skills/mail-desk/references/sent-items-handoff.md",),
+    ("skills/mail-desk/references/drafts-and-attachments.md",),
+    ("skills/mail-desk/references/attachment-evaluation-and-rules.md",),
     ("skills/mail-desk/references/batch-runner.md",),
     ("skills/mail-desk/references/synthesis.md",),
     ("skills/mail-desk/references/cli-operations.md",),

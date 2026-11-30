@@ -10,7 +10,9 @@ Der Batch-Runner bündelt mehrstufige E-Mail-Verarbeitungsabläufe in **einem Py
 3. **H4-Recovery:** `batch-recovery-journal.json` hält pro Batch und normalisierter
    Message-ID die Phasen `selected`, `copy_started`, `copied`, `verified`,
    `delete_started`, `source_deleted`, `indexed`, `logged`, `evidenced` und
-   `complete` fest; `aborted` und `partial` sind explizite Endzustände. Ein
+   `complete` fest; `aborted` und `partial` sind explizite Endzustände (`SIGINT`
+   und Timeouts im Execute-Lauf enden sichtbar als `aborted`, nie als Erfolg
+   oder dauerhaftes `running`). Ein
    Delete-Fehler schreibt stattdessen `delete_failed` mit `delete_error` und
    `deleted_from_source: false` (`source_deleted` nur bei Erfolg). Nur
    journal-eigene Temp-Siblings werden aufgeräumt; Manifeste/fremde Dateien bleiben

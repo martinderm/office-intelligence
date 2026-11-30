@@ -16,6 +16,14 @@ before decoding or parsing; oversized inputs cannot trigger an unbounded read.
 
 ## 1. Systemübersicht
 
+**Issue #149 (Progressive-Disclosure-Modularisierung):** `skills/mail-desk/SKILL.md`
+wurde auf einen kompakten Router gekürzt und um vier Detailreferenzen
+(`drafts-and-attachments.md`, `injection-barrier.md`, `sent-items-handoff.md`,
+`attachment-evaluation-and-rules.md`) sowie `tests/test_issue149_skill_modularization.py`
+ergänzt; `skills/cloud-atlas/SKILL.md` nutzt drei neue Referenzen
+(`conversion-and-ocr.md`, `only-file-and-retention.md`, `storage-schema-and-exclusions.md`)
+mit umgehängten Links in `references/filemap-schema.md`.
+
 **Mail-Desk-MIME-Inventar:** `inspect_mime_tree` validiert nichtleere
 RFC-822-Quellen vor der Inventur über den gesamten MIME-Baum. Parser- und
 Headerdefekte, mehrfache MIME-Singleton-Header, nicht dekodierbare Nutzlasten

@@ -1,5 +1,10 @@
 # Cloud-Atlas - Subsystem System Map
 
+**Issue #149 (Progressive-Disclosure-Modularisierung):** `SKILL.md` verweist als
+kompakter Router auf drei neue Detailreferenzen (`references/conversion-and-ocr.md`,
+`references/only-file-and-retention.md`, `references/storage-schema-and-exclusions.md`);
+die Verweise in `references/filemap-schema.md` wurden entsprechend umgehängt.
+
 **Standalone-Guard (#38):** `promotion_refresh.py` wählt den externen Guard über
 `workspace_lock_root` (vertrauenswürdiger API-Aufrufer), `WORKSPACE_LOCK_ROOT` oder
 den Installations-Sibling `../workspace-lock` relativ zum Bundle. Ungültige Auswahl

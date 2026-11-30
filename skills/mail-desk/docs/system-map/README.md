@@ -1,5 +1,12 @@
 # Mail-Desk — Subsystem System Map
 
+**Issue #149 (Progressive-Disclosure-Modularisierung):** `SKILL.md` ist als kompakter
+Router gegliedert und lagert Detailverträge verlustfrei in vier neue Referenzen
+(`references/drafts-and-attachments.md`, `references/injection-barrier.md`,
+`references/sent-items-handoff.md`, `references/attachment-evaluation-and-rules.md`)
+aus; `tests/test_issue149_skill_modularization.py` sichert Zeilenbudget und
+Linkauflösung ab.
+
 **MIME-Inventar, fail-closed:** `core.attachments.inspect_mime_tree` prüft
 nichtleere RFC-822-Quellen vor der Inventarisierung vollständig per
 `_validate_mime_structure`: Parser- und Headerdefekte vor und nach dem
