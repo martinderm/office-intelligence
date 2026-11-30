@@ -16,6 +16,8 @@ before decoding or parsing; oversized inputs cannot trigger an unbounded read.
 
 ## 1. Systemübersicht
 
+**Issue #122 (Disjunkte `output_dir`-Prüfung im Full-Sync):** `skills/cloud-atlas/scripts/convert_cloud_docs.py` prüft vor dem Full-Sync-Loop (nach dem `--only-file`-Early-Return und vor Verzeichnisanlage, Konvertierung oder Orphan-Cleanup) über `validate_non_overlapping_output_dirs`, dass alle effektiven `output_dir`-Pfade der Geschwister-Storages im jeweiligen Projekt-, Topic- oder Subtopic-Scope (inklusive `--storage-id`-Filter und `--output-dir`-Override) weder identisch noch verschachtelt sind; bei Kollision bricht der Lauf mit `ConversionRunError("config", ...)` ab.
+
 **Issue #149 (Progressive-Disclosure-Modularisierung):** `skills/mail-desk/SKILL.md`
 wurde auf einen kompakten Router gekürzt und um vier Detailreferenzen
 (`drafts-and-attachments.md`, `injection-barrier.md`, `sent-items-handoff.md`,

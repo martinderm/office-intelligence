@@ -2288,6 +2288,57 @@ def write_markdown_file(filepath, metadata, body, atomic=True):
         handle.flush()
         os.fsync(handle.fileno())
 
+def validate_non_overlapping_output_dirs(
+    workspace_root: str,
+    storage_output_dirs: dict[str, str],
+    scope_label: str = "",
+) -> None:
+    """Reject identical or nested ``output_dir`` paths across sibling storages."""
+    if len(storage_output_dirs) < 2:
+        return
+
+    normalized: list[tuple[str, str, str]] = []
+    for sid, raw_dir in sorted(storage_output_dirs.items()):
+        norm_path = os.path.normcase(
+            os.path.normpath(os.path.realpath(os.path.join(workspace_root, raw_dir)))
+        )
+        normalized.append((sid, raw_dir, norm_path))
+
+    scope_desc = f" in {scope_label}" if scope_label else ""
+    for index, (sid_a, raw_a, norm_a) in enumerate(normalized):
+        for sid_b, raw_b, norm_b in normalized[index + 1 :]:
+            if norm_a == norm_b:
+                raise ConversionRunError(
+                    "config",
+                    (
+                        f"Overlapping identical output_dir{scope_desc}: "
+                        f"storage '{sid_a}' ({raw_a}) and storage '{sid_b}' ({raw_b}) "
+                        f"resolve to the same directory. Configure disjoint output_dir "
+                        f"paths for each storage before running full-sync."
+                    ),
+                )
+            try:
+                common = os.path.commonpath([norm_a, norm_b])
+            except ValueError:
+                continue
+            if common == norm_a or common == norm_b:
+                if common == norm_a:
+                    parent_sid, parent_raw = sid_a, raw_a
+                    child_sid, child_raw = sid_b, raw_b
+                else:
+                    parent_sid, parent_raw = sid_b, raw_b
+                    child_sid, child_raw = sid_a, raw_a
+                raise ConversionRunError(
+                    "config",
+                    (
+                        f"Overlapping nested output_dir{scope_desc}: "
+                        f"parent storage '{parent_sid}' ({parent_raw}) contains "
+                        f"child storage '{child_sid}' ({child_raw}). Configure "
+                        f"disjoint output_dir paths for each storage before running full-sync."
+                    ),
+                )
+
+
 def run_conversion(args, run_state):
     """Run the legacy conversion workflow and retain compact per-storage results.
 
@@ -2337,6 +2388,32 @@ def run_conversion(args, run_state):
             args, run_state, workspace_root, configs, curation_overlays,
             ocr_policy, redo_ocr,
         )
+
+    sibling_configs = (
+        resolve_all_sync_configs(
+            workspace_root,
+            project_id,
+            is_topic,
+            storage_id=None,
+            subtopic_id=args.subtopic_id,
+        )
+        if args.storage_id
+        else configs
+    )
+    effective_output_dirs = {
+        sid: cfg["output_dir"] for sid, cfg in sibling_configs.items()
+    }
+    if not args.subtopic_id and args.output_dir:
+        for sid in configs:
+            effective_output_dirs[sid] = args.output_dir
+    scope_label = (
+        f"subtopic '{project_id}/{args.subtopic_id}'"
+        if args.subtopic_id
+        else f"{'topic' if is_topic else 'project'} '{project_id}'"
+    )
+    validate_non_overlapping_output_dirs(
+        workspace_root, effective_output_dirs, scope_label=scope_label
+    )
 
     for sid, resolved in configs.items():
         print(f"\n--- Konvertiere Dokumente fuer Storage: {sid} ---")

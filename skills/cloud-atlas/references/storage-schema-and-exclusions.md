@@ -37,6 +37,9 @@ Jedes Projekt oder Thema kann beliebig viele Cloud-Speicher besitzen. Der Eintra
 }
 ```
 
+> [!IMPORTANT]
+> **Disjunkte `output_dir`-Pfade im Full-Sync (Issue #122):** Mehrere Storages innerhalb desselben Projekt-, Topic- oder Subtopic-Scopes müssen im Full-Sync zwingend disjunkte `output_dir`-Verzeichnisse verwenden (keine identischen und keine verschachtelten Parent/Child-Pfade). `convert_cloud_docs.py` prüft dies über `validate_non_overlapping_output_dirs` vor jeder Verzeichniserstellung, Konvertierung oder Orphan-Bereinigung (inklusive `--storage-id`-Einzelaufrufen gegen Geschwister-Storages und CLI-`--output-dir`-Overrides) und bricht bei Überlappung mit einem `config`-Fehler ab. `--only-file` führt keine Orphan-Bereinigung aus und bleibt davon ausgenommen.
+
 ## Subtopic-Synchronisation (`--topic-id <id> --subtopic-id <subtopic_id>`)
 
 `--subtopic-id` ist nur zusammen mit `--topic-id` zulässig. Der Lauf verwendet
