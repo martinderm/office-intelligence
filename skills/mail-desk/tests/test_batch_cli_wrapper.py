@@ -198,6 +198,32 @@ class SummaryAliasDetailsTests(unittest.TestCase):
         self.assertEqual(stats, summary["transport_stats"])
         self.assertNotIn("message_ids", json.dumps(summary["transport_stats"]))
 
+    def test_summary_reads_top_level_total_drafted_zero_and_positive_integers(self) -> None:
+        cases = (
+            ("zero_without_draft_dict", {"total_drafted": 0}, 0),
+            ("zero_with_manifest_only_draft_dict", {"total_drafted": 0, "draft": {"items": []}}, 0),
+            ("positive_top_level", {"total_drafted": 3, "draft": {"items": [1, 2, 3]}}, 3),
+        )
+        for label, runner_data, expected in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                envelope_path = root / "draft-envelope.json"
+                progress_path = root / "draft-progress.log"
+                envelope_path.write_text(json.dumps({
+                    "success": True,
+                    "state": "Completed",
+                    "message": "drafted",
+                    "data": runner_data,
+                }), encoding="utf-8")
+                progress_path.write_text("", encoding="utf-8")
+                summary = batch_cli._summary(
+                    _base_args(mode="draft"), envelope_path, progress_path,
+                    subprocess.CompletedProcess(["runner"], 0),
+                )
+            self.assertIsInstance(summary.get("drafted"), int)
+            self.assertNotIsInstance(summary.get("drafted"), bool)
+            self.assertEqual(expected, summary["drafted"])
+
     def test_summary_ignores_non_mapping_transport_stats(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

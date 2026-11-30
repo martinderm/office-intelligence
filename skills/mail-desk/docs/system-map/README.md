@@ -3182,10 +3182,15 @@ Admin-Freigabe. Ein Non-Zero-v3-Kind schreibt seinen
 strukturierten Fehler als JSON-Objekt auf **stdout**; der Adapter übernimmt
 höchstens 64 KiB davon und speichert nur `himalaya_error_code`/
 `himalaya_error_message` (whitespace-kollabiert, max. 500 Zeichen) plus
-`exit_code`, nutzt `code: error` für Meldung und Transient-Klassifikation und
-fällt sonst auf stderr zurück; v1 parst stdout nicht. `himalaya_timeout` trägt
-`timeout_seconds`, `duration_ms`, `stdout_chars` und `stderr_chars` (kein
-Partial-Inhalt).
+`exit_code` (bei jedem Non-Zero-v3-Exit), nutzt `code: error` für Meldung und
+Transient-Klassifikation und fällt sonst auf stderr zurück; v1 parst stdout
+nicht. Bei v3 Exit Code `3` mit Teil-Listing-JSON (nicht-leere `errors`-Liste
+plus `envelopes`/`mailboxes`) wirft der Adapter fail-closed
+`himalaya_partial_listing_error` (`exit_code: 3`, Zähler, max. 10 bereinigte
+`listing_errors` ohne Mail-Inhalte) und verbucht in `TransportStats`;
+kaputtes Exit 3 bleibt `himalaya_command_failed` mit `exit_code: 3`.
+`himalaya_timeout` trägt `timeout_seconds`, `duration_ms`, `stdout_chars` und
+`stderr_chars` (kein Partial-Inhalt).
 
 **Zentrale Abbildung:** `translate_v3_arguments` erzeugt aus derselben logischen
 (v1-förmigen) Anfrage die dokumentierte v3-argv: `mailbox list`;
@@ -3221,7 +3226,14 @@ Python-Grenze (Gesamtseiten inkl. erster, Default 1, int 1..100, `bool`
 ausgeschlossen, Validierung vor jedem Kind); explizite Grenzen unter 100 enden
 sauber mit weiterhin vorhandenem Token, die harte 100-Seiten-Grenze bleibt
 fail-closed, und Batch-/Full-Listing-Pfade behalten ihren begrenzten Sweep-
-Default. Die Normalisierung erzeugt die interne v1-kompatible Envelope-Form `id`,
+Default, während `get_oldest_envelopes` unter v3 `oldest-first` explizit mit
+`max_pages=1` arbeitet, eine saubere leere v3-Antwort ohne Fallback-Schleife als
+`[]` zurückgibt und anhaltende Listing-Fehler sowie
+`himalaya_partial_listing_error` fail-closed als `HimalayaInvocationError`
+propagiert (`mail_desk_batch_runner.main()` übernimmt `reason_code` sowie
+sichere Details ins Error-Envelope; `mail_desk_batch_cli._summary()` liest
+`total_drafted` zuerst auf Top-Level, sodass Leerläufe `drafted: 0` liefern).
+Die Normalisierung erzeugt die interne v1-kompatible Envelope-Form `id`,
 `subject`, `from {name,addr}`, `to`, `date`, v1-`flags`, `size`,
 `has_attachment` plus additiv `message_id`/`in_reply_to`; schema-gültige Nulls
 sind akzeptiert (`Address.name: null` → leerer Anzeigename, `Flag.iana: null` →

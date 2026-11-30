@@ -206,8 +206,17 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    Remote-UNC bleibt unverändert); der Bootstrap-Existenzcheck läuft weiterhin auf
    dem aufgelösten Pfad. Ein Non-Zero-v3-Kind liefert seinen JSON-Fehler auf
    stdout; der Adapter speichert nur begrenzte `himalaya_error_code`/
-   `himalaya_error_message` (max. 500 Zeichen) plus `exit_code` und nutzt
-   `code: error` für Meldung und Transient-Klassifikation, sonst stderr;
+   `himalaya_error_message` (max. 500 Zeichen) plus `exit_code` (bei jedem
+   v3-Non-Zero-Exit) und nutzt `code: error` für Meldung und
+   Transient-Klassifikation, sonst stderr; v3 Exit Code `3` mit nicht-leerer
+   `errors`-Liste wirft fail-closed `himalaya_partial_listing_error`
+   (`exit_code: 3`, Zähler, max. 10 bereinigte `listing_errors` ohne
+   Mail-Inhalte), kaputtes Exit 3 bleibt `himalaya_command_failed`.
+   `get_oldest_envelopes` liest unter v3 `oldest-first` genau eine Seite
+   (`max_pages=1`), gibt eine saubere leere v3-Antwort ohne Fallback-Schleife
+   zurück und propagiert Listing-Fehler fail-closed (`HimalayaInvocationError`,
+   kein falsches `inbox_zero`); `mail_desk_batch_cli._summary()` liest
+   `total_drafted` zuerst auf Top-Level (`drafted: 0` bei Leerläufen).
    `himalaya_timeout` trägt Timeout, Dauer und die beiden Partial-Pipe-Längen.
    Die zentrale Abbildung
    (`core/himalaya_profile.py`) und die strikte v3-JSON-Grenze

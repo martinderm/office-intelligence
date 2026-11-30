@@ -68,12 +68,25 @@ Use this adapter only for workspaces that access mail through a mailbox-specific
   **stdout** (stderr bleibt leer), liest der Adapter höchstens 64 KiB davon und
   übernimmt ausschließlich die whitespace-kollabierten, auf 500 Zeichen
   begrenzten Werte `details["himalaya_error_code"]`/`details["himalaya_error_message"]`
-  plus `details["exit_code"]`. Exception-Meldung und Transient-Klassifikation
+  plus `details["exit_code"]` (unter v3 bei jedem Non-Zero-Exit gesetzt, auch bei
+  ungültigem stdout). Exception-Meldung und Transient-Klassifikation
   nutzen dann `code: error`; stderr bleibt der Fallback. Ungültiges, übergroßes
   oder nicht-objektförmiges stdout wird ignoriert; rohes stdout/stderr,
   `sources`/`backtrace`, Mail- und Konfigurationsinhalt werden nie gespeichert.
+  Bei v3 Exit Code `3` mit Teil-Listing-JSON (nicht-leere `errors`-Liste plus
+  `envelopes`-/`mailboxes`-Liste) wirft der Adapter fail-closed
+  `himalaya_partial_listing_error` mit `exit_code: 3`, `errors_count`,
+  `envelopes_count`/`mailboxes_count` und höchstens 10 kollabierten
+  `listing_errors` (ohne Mail-Betreffe/-Bodies) und verbucht den Fehler in
+  `TransportStats`; kaputtes Exit-3-stdout bleibt `himalaya_command_failed` mit
+  `exit_code: 3`.
   Das v1-Profil parst stdout nicht und behält die unveränderte Meldung
   `Himalaya failed: <stderr>` mit leeren `details`.
+- **Bounded Oldest-First Listing (v3):** `get_oldest_envelopes()` decodiert den
+  primären v3-`oldest-first`-Aufruf mit `max_pages=1` (ignoriert `nextPage`),
+  gibt eine saubere leere v3-Antwort direkt als `[]` ohne Fallback-Schleife
+  zurück und propagiert `himalaya_partial_listing_error` sowie anhaltende
+  Listing-Fehler fail-closed als `HimalayaInvocationError` (kein stilles `[]`).
 - **Transient-Text (v3):** Trifft der so gewonnene v3-Fehlertext eines der
   bestehenden Transient-Token (z. B. `connection reset`, `timed out`), greift für
   Nicht-Payload-Kommandos der unveränderte Transient-Retry mit unverändertem
