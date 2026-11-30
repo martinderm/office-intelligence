@@ -1287,7 +1287,10 @@ keine erste Klasse im Client.
   verworfen: die eigene Hilfe der installierten Himalaya-Fassung dokumentiert
   „if the given folder points to the trash folder, it adds the 'deleted' flag to
   its envelope, otherwise it moves it to the trash folder" — auf einem
-  Nicht-Trash-Ordner wäre das genau der verbotene UID MOVE.
+  Nicht-Trash-Ordner wäre das genau der verbotene UID MOVE. Unter v3 ist dieser
+  Weg nicht verfügbar: v3 kennt **kein ID-selektives Expunge** (`imap expunge
+  <MAILBOX>` ist IMAP-only und mailbox-weit), deshalb greift dort der
+  fail-closed Refusal aus §47.
 - **Replace-Crash-Fenster:** `replace_draft` hängt den neuen Entwurf zuerst an und
   löscht erst danach den alten (`REPLACE_CRASH_WINDOW` ist als Konstante
   dokumentiert), damit ein Crash nie beide Entwürfe verliert. Mit Journal wird der
@@ -3184,12 +3187,14 @@ Partial-Inhalt).
 Werte, z. B. `subject:"Rechnung Q4"`, und `--sort oldest-first|newest-first`);
 `message read <id> -m <f> --json` bzw. `--raw`; `message add --mailbox <f> --flag draft`
 (ohne `--json`; stdin bleibt der Payload-Kanal);
-`message copy -f <src> -t <tgt> <id>`; `message delete -m <f> <id>`;
+`message copy -f <src> -t <tgt> <id>`; `message move -f <src> -t <tgt> <id>`;
+`message delete -m <f> <id>`;
 `flag add --flag <flag> -m <f> <id>` (das Flag ist Pflicht; nur
 seen/answered/flagged/draft/important/junk, `deleted` wird als
-`himalaya_flag_unsupported` verweigert). `folder expunge` und `envelope thread`
-haben keine v3-Abbildung und werden begrenzt verweigert bzw. auf die Liste
-abgebildet.
+`himalaya_flag_unsupported` verweigert). `folder expunge` hat keine
+ID-selektive v3-Abbildung (`imap expunge <MAILBOX>` ist IMAP-only und
+mailbox-weit) und wird begrenzt verweigert; `envelope thread` wird auf die
+Liste abgebildet.
 
 **v3-JSON-Grenze:** [`scripts/core/himalaya_normalize.py`](../../scripts/core/himalaya_normalize.py)
 validiert beide belegten v3-Formen strikt: die **Live-Objektform** (Schema-Objekt
@@ -3237,16 +3242,45 @@ Batch-Runner und `mail_desk_move_and_patch` verwenden die zentrale Abbildung und
 den profilrichtigen Decoder; v3-Read nutzt die JSON-View, nicht den v1-Headertext.
 Kein rohes `-o json`/`-f`/`--page`/`order by` entsteht außerhalb der Versionsmodule.
 
-**Expunge-Limit:** v3 hat keinen In-Place-Expunge und `message delete` verschiebt
-in den Trash. `delete_draft` und der Pflicht-Löschschritt von `replace_draft`
-lösen das Profil über dieselbe begrenzte, gecachte `--version`-Probe wie der
-Kommando-Builder auf (keine Mailbox-Aktion, kein `TransportStats`-Start) und
-werfen `himalaya_expunge_unsupported` **vor** jedem
+**Expunge-Limit:** v3 hat **kein ID-selektives Expunge**: `imap expunge <MAILBOX>`
+ist **IMAP-only** und **mailbox-weit** (alle `\Deleted`, auch fremde), und
+`message delete` ist nur **in Trash endgültig** (auf einem Nicht-Trash-Ordner
+verschiebt es in den Trash). `delete_draft` und der Pflicht-Löschschritt von
+`replace_draft` lösen das Profil über dieselbe begrenzte, gecachte
+`--version`-Probe wie der Kommando-Builder auf (keine Mailbox-Aktion, kein
+`TransportStats`-Start) und werfen `himalaya_expunge_unsupported` **vor** jedem
 Save/Append/Flag/Delete/Expunge; unbekannte/nicht startbare Versionen stoppen
 ebenso fail-closed. Kein Move-to-Trash, kein Append eines Ersatzentwurfs.
 `save_draft`/`save_raw_draft` senden die kanonische Rohmail ohne den v1-CRLF-
 Kompensator an `message add --mailbox --flag draft` (ohne `-o plain`/`--json`
 im übersetzten Kommando); der v1-Pfad bleibt byte-identisch.
+
+**Move und Delete:** `op_move_message` nutzt unter v3 das native
+`message move -f <src> -t <tgt> <id>` (Rückgabe `move_mode: "native"`, Ziel per
+Message-ID/Subject verifiziert, kein `message copy`/`message delete`); ein
+v3-Fehler propagiert und wird nie durch Copy+Delete emuliert (Gmail/JMAP: `copy`
+ist nur `partial`). Ohne nativen Move bleibt der v1-Trip
+Copy → Verify → Delete (`move_mode: "copy_delete"`) und
+`mail_desk_move_and_patch` führt dort seine zwei Kommandos byte-gleich aus — auf
+einem Gmail/JMAP-Account verweigert der Adapter diese Emulation jedoch vor jedem
+Kommando mit `himalaya_move_unsupported`; `resolve_himalaya_backend_type` bestimmt
+dafür den Backend-Typ des gewählten Accounts aus der Himalaya-Config — String-
+`backend`, v1-Tabelle `backend.type` oder die einzige Mailbox-Sektion
+(`gmail`/`jmap`/`imap`/`msgraph`/`maildir`/`mbox`/`pimdir`; `smtp`/`sendmail`
+zählen nicht) — und liefert bei fehlender, ungültiger oder ambiger Form `None`,
+dann bleibt der v1-Trip. Ein nativer Move ohne
+autoritative Message-ID bricht mit `himalaya_move_unverified` vor dem Kommando
+ab. `mail_desk_move_and_patch` meldet im `mailbox`-Block `move_completed: true`
+für den nativen Move und setzt `copy_completed` nur für den v1-Trip; die
+Verify-Fehlermeldung nennt entsprechend „moved" bzw. „copied".
+`message delete` bedeutet für einen Nicht-Trash-Ordner „moved to Trash"
+(`deleted: true`), auf dem Trash-Ordner ist es endgültig; `modes/execute` löst
+den Trash-Ordner vor dem Delete über `resolve_trash_folder` (v3-Rolle `trash`,
+v1 `\Trash`, sonst `Trash`) aus dem Katalog auf und nutzt ihn für Verifikation
+und `final_folder`. Ein Delete-Fehler wird als `delete_failed` mit
+`delete_error`/`deleted_from_source: false` journalisiert; `source_deleted`
+entsteht nur bei Erfolg und setzt dort `deleted_from_source: true` sowie einen
+geleerten `delete_error`.
 
 **Tests:** `tests/himalaya_v3_fixtures.py` (Fixture-Modul),
 `tests/test_himalaya_v3_cli_profile.py`, `tests/test_himalaya_v3_json_adapter.py`,

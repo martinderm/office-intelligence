@@ -12,9 +12,11 @@ Contract encoded here (binding decisions of the HV3-1 dispatch):
   payload on stdin (no ``-o plain``), ``message copy -f <src> -t <tgt> <id>``,
   ``message delete -m <f> <id>``;
 * the global ``-a`` sits after ``-c`` and before the subcommand;
-* v3 has no in-place expunge: ``delete_draft`` and the delete step of
-  ``replace_draft`` fail closed with ``himalaya_expunge_unsupported`` before any
-  write and never degrade to ``message delete``/move-to-Trash;
+* v3 has **no ID-selective expunge**: ``imap expunge <MAILBOX>`` is IMAP-only
+  and acts mailbox-wide, and ``message delete`` inside the trash folder is
+  permanent.  ``delete_draft`` and the delete step of ``replace_draft`` therefore
+  fail closed with ``himalaya_expunge_unsupported`` before any write and never
+  degrade to ``message delete``/move-to-Trash;
 * v3 has no ``envelope thread``; the skip map is derived from the listing and a
   malformed/error/paging failure only disables the accelerator (``{}``);
 * search translates only the documented existing forms (``subject <q>``,
@@ -30,6 +32,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 MAIL_DESK_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(MAIL_DESK_ROOT / "scripts"))
@@ -290,8 +293,54 @@ class StdinTerminatorTests(unittest.TestCase):
         self.assertEqual([], transport.calls, "the payload must be refused before any child starts")
 
 
+class V3ExpungeWordingTests(unittest.TestCase):
+    """The refusal explains the real v3 limit, not an absolute "no expunge"."""
+
+    #: The three facts a fail-closed refusal must name precisely.
+    FRAGMENTS = ("no ID-selective expunge", "IMAP-only", "mailbox-wide")
+
+    def assert_precise_limit(self, message: str) -> None:
+        for fragment in self.FRAGMENTS:
+            self.assertIn(fragment, message, f"imprecise v3 expunge wording: {message!r}")
+
+    def test_delete_draft_message_names_the_real_v3_limit(self) -> None:
+        transport = V3MailboxTransport()
+        with patched_himalaya(transport), tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaises(drafts.DraftError) as raised:
+                client.op_delete_draft(
+                    "41", folder="Drafts", account="demo", data_dir=Path(temporary)
+                )
+        self.assertEqual("himalaya_expunge_unsupported", raised.exception.reason_code)
+        self.assert_precise_limit(str(raised.exception))
+
+    def test_replace_draft_message_names_the_real_v3_limit(self) -> None:
+        transport = V3MailboxTransport()
+        with patched_himalaya(transport), tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaises(drafts.DraftError) as raised:
+                client.op_replace_draft(
+                    "41",
+                    "Neu",
+                    "grace@example.org",
+                    "Textkörper",
+                    folder="Drafts",
+                    account="demo",
+                    data_dir=Path(temporary),
+                )
+        self.assertEqual("himalaya_expunge_unsupported", raised.exception.reason_code)
+        self.assert_precise_limit(str(raised.exception))
+
+    def test_folder_expunge_refusal_names_the_real_v3_limit(self) -> None:
+        transport = V3MailboxTransport()
+        with patched_himalaya(transport):
+            with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                himalaya.build_himalaya_command(["folder", "expunge", "INBOX"], "demo")
+        self.assertEqual("himalaya_expunge_unsupported", raised.exception.reason_code)
+        self.assert_precise_limit(str(raised.exception))
+        self.assertEqual([], mailbox_commands(transport), "the refusal precedes every mailbox command")
+
+
 class V3MoveSeamsTests(unittest.TestCase):
-    """Copy and delete use the v3 source/target/mailbox flags."""
+    """Copy, move and delete use the v3 source/target/mailbox flags."""
 
     def test_copy_uses_the_source_and_target_flags(self) -> None:
         transport = V3MailboxTransport()
@@ -312,6 +361,53 @@ class V3MoveSeamsTests(unittest.TestCase):
         self.assertTrue(result["verified"])
         self.assertIsNotNone(result["target_envelope_id"])
 
+    def test_move_uses_native_message_move_and_verifies_the_target(self) -> None:
+        transport = V3MailboxTransport()
+        transport.add_envelope("INBOX", v3_envelope("41", message_id="Case@example.org", subject="Alt"))
+        transport.register_eml("41", minimal_eml("Case@example.org"))
+        with patched_himalaya(transport):
+            result = client.op_move_message("41", "INBOX", "Archive", account="demo")
+        names = [parse_command(argv).name for argv in mailbox_commands(transport)]
+        self.assertIn("message move", names, f"v3 must use the native move: {names!r}")
+        self.assertNotIn("message copy", names, "the copy+delete emulation must not run under v3")
+        self.assertNotIn("message delete", names, "the copy+delete emulation must not run under v3")
+        move_calls = [argv for argv in mailbox_commands(transport) if parse_command(argv).name == "message move"]
+        self.assertEqual(1, len(move_calls))
+        assert_v3_command(
+            self, move_calls[0], ["message", "move", "-f", "INBOX", "-t", "Archive", "41"], require_json=True
+        )
+        self.assertEqual("native", result["move_mode"])
+        self.assertTrue(result["verified"])
+        self.assertEqual("41", result["source_envelope_id"])
+        self.assertEqual("INBOX", result["source_folder"])
+        self.assertEqual("Archive", result["target_folder"])
+        self.assertEqual("Case@example.org", result["message_id"])
+        self.assertEqual("Alt", result["subject"])
+        self.assertIsNotNone(result["target_envelope_id"])
+        self.assertEqual(
+            [], [entry for entry in transport.state["INBOX"] if str(entry.get("id")) == "41"]
+        )
+        self.assertEqual(1, len(transport.state["Archive"]))
+
+    def test_failed_v3_move_propagates_instead_of_falling_back(self) -> None:
+        transport = V3MailboxTransport()
+        transport.add_envelope("INBOX", v3_envelope("41", message_id="Case@example.org", subject="Alt"))
+        transport.register_eml("41", minimal_eml("Case@example.org"))
+
+        def refuse_move(command) -> str:
+            raise RuntimeError("move denied")
+
+        transport.on("message move", refuse_move)
+        verify = Mock(return_value="target-99")
+        with patched_himalaya(transport), patch.object(client, "verify_in_target_folder", verify):
+            with self.assertRaises(RuntimeError) as raised:
+                client.op_move_message("41", "INBOX", "Archive", account="demo")
+        self.assertIn("move denied", str(raised.exception))
+        names = [parse_command(argv).name for argv in mailbox_commands(transport)]
+        self.assertNotIn("message copy", names, "no silent emulation may start after a failed move")
+        self.assertNotIn("message delete", names, "no silent emulation may start after a failed move")
+        verify.assert_not_called()
+
     def test_delete_uses_the_mailbox_flag(self) -> None:
         transport = V3MailboxTransport()
         transport.add_envelope("INBOX", v3_envelope("41", message_id="a@example.org", subject="Alt"))
@@ -322,6 +418,148 @@ class V3MoveSeamsTests(unittest.TestCase):
         assert_v3_command(self, delete_calls[0], ["message", "delete", "-m", "INBOX", "41"])
         self.assertEqual({"folder": "INBOX", "envelope_id": "41", "deleted": True}, result)
         self.assertEqual(["41"], [entry["id"] for entry in transport.state.get("Trash", [])])
+
+
+class V1MoveFallbackTests(unittest.TestCase):
+    """Without a native move the v1 profile keeps copy -> verify -> delete."""
+
+    def test_v1_move_falls_back_to_copy_verify_delete(self) -> None:
+        transport = V1MailboxTransport()
+        commands: list[list[str]] = []
+        verifications: list[str] = []
+
+        def run(command, **_kwargs):
+            commands.append(list(command))
+            return ""
+
+        def verify(folder, _message_id, **_kwargs):
+            verifications.append(folder)
+            if folder == "Archive":
+                # First look: no target copy yet; after the copy it is there.
+                return "target-77" if verifications.count("Archive") > 1 else None
+            return "41"
+
+        with patched_himalaya(transport), patch.object(
+            client, "get_single_email_details", return_value={"message_id": "Case@example.org", "subject": "Alt"}
+        ), patch.object(client, "verify_in_target_folder", side_effect=verify), patch.object(
+            client, "run_himalaya", side_effect=run
+        ):
+            result = client.op_move_message("41", "INBOX", "Archive", account="demo")
+        names = [parse_command(command).name for command in commands]
+        self.assertIn("message copy", names, f"the v1 fallback must copy first: {names!r}")
+        self.assertIn("message delete", names, f"the v1 fallback must delete after verification: {names!r}")
+        self.assertNotIn("message move", names, "the v1 profile has no native move")
+        self.assertLess(names.index("message copy"), names.index("message delete"))
+        self.assertEqual("copy_delete", result["move_mode"])
+        self.assertTrue(result["deleted_from_source"])
+        self.assertIsNone(result.get("delete_error"))
+        self.assertTrue(result["verified"])
+        self.assertEqual("target-77", result["target_envelope_id"])
+
+
+class V1MoveBackendGuardTests(unittest.TestCase):
+    """The v1 copy+delete emulation is refused on Gmail/JMAP before any write."""
+
+    def test_v1_move_on_gmail_and_jmap_refuses_named_before_any_command(self) -> None:
+        sections = {
+            "gmail": '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n',
+            "jmap": '[accounts.demo.jmap]\nserver = "https://jmap.example.org"\n',
+        }
+        for backend, body in sections.items():
+            with self.subTest(backend=backend):
+                transport = V1MailboxTransport()
+                with patched_himalaya(transport) as (_module, config, _executable):
+                    config.write_text(body, encoding="utf-8")
+                    with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                        client.op_move_message("41", "INBOX", "Archive", account="demo")
+                self.assertEqual(
+                    "himalaya_move_unsupported", raised.exception.reason_code
+                )
+                self.assertEqual(
+                    [],
+                    mailbox_commands(transport),
+                    "no copy/delete/move may be sent on Gmail/JMAP",
+                )
+
+    def test_v3_move_on_gmail_still_uses_the_native_move(self) -> None:
+        transport = V3MailboxTransport()
+        transport.add_envelope(
+            "INBOX", v3_envelope("41", message_id="Case@example.org", subject="Alt")
+        )
+        transport.register_eml("41", minimal_eml("Case@example.org"))
+        with patched_himalaya(transport) as (_module, config, _executable):
+            config.write_text(
+                '[accounts.demo.gmail]\nuser-id = "demo@example.org"\n',
+                encoding="utf-8",
+            )
+            result = client.op_move_message("41", "INBOX", "Archive", account="demo")
+        names = [parse_command(argv).name for argv in mailbox_commands(transport)]
+        self.assertIn("message move", names, "the guard protects only the emulation")
+        self.assertNotIn("message copy", names)
+        self.assertNotIn("message delete", names)
+        self.assertEqual("native", result["move_mode"])
+        self.assertTrue(result["verified"])
+
+    def test_v1_move_on_imap_keeps_the_copy_verify_delete_trip(self) -> None:
+        transport = V1MailboxTransport()
+        commands: list[list[str]] = []
+        verifications: list[str] = []
+
+        def run(command, **_kwargs):
+            commands.append(list(command))
+            return ""
+
+        def verify(folder, _message_id, **_kwargs):
+            verifications.append(folder)
+            if folder == "Archive":
+                return "target-77" if verifications.count("Archive") > 1 else None
+            return "41"
+
+        with patched_himalaya(transport) as (_module, config, _executable):
+            config.write_text(
+                '[accounts.demo.imap]\nserver = "imap.example.org"\n',
+                encoding="utf-8",
+            )
+            with patch.object(
+                client,
+                "get_single_email_details",
+                return_value={"message_id": "Case@example.org", "subject": "Alt"},
+            ), patch.object(client, "verify_in_target_folder", side_effect=verify), patch.object(
+                client, "run_himalaya", side_effect=run
+            ):
+                result = client.op_move_message(
+                    "41", "INBOX", "Archive", account="demo"
+                )
+        names = [parse_command(command).name for command in commands]
+        self.assertIn("message copy", names, f"imap keeps the v1 trip: {names!r}")
+        self.assertIn("message delete", names, f"imap keeps the v1 trip: {names!r}")
+        self.assertLess(names.index("message copy"), names.index("message delete"))
+        self.assertEqual("copy_delete", result["move_mode"])
+        self.assertTrue(result["deleted_from_source"])
+
+
+class V3MoveMessageIdTests(unittest.TestCase):
+    """A native move needs the authoritative Message-ID before it is sent."""
+
+    def test_v3_move_without_an_authoritative_message_id_fails_closed(self) -> None:
+        transport = V3MailboxTransport()
+        transport.add_envelope(
+            "INBOX", v3_envelope("41", message_id=None, subject="Alt")
+        )
+        transport.register_eml(
+            "41", b"Subject: Alt\r\nTo: grace@example.org\r\n\r\nSynthetischer Text\r\n"
+        )
+        with patched_himalaya(transport):
+            with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                client.op_move_message("41", "INBOX", "Archive", account="demo")
+        self.assertEqual("himalaya_move_unverified", raised.exception.reason_code)
+        names = [parse_command(argv).name for argv in mailbox_commands(transport)]
+        for forbidden in ("message move", "message copy", "message delete"):
+            self.assertNotIn(forbidden, names)
+        self.assertEqual(
+            ["41"], [entry["id"] for entry in transport.state["INBOX"]]
+        )
+        self.assertEqual([], transport.state["Archive"])
 
 
 class V3ThreadMapTests(unittest.TestCase):

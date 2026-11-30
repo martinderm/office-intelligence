@@ -207,6 +207,44 @@ class LegacyCliAdapterTests(unittest.TestCase):
         self.assertEqual(0, code)
         self.assertEqual({"ok": True, "message_id": "move@example.test", "moved": True, "source_folder": "INBOX", "target_folder": "Projects/Test", "new_envelope_id": "22", "index_updated": True}, result)
 
+    def test_move_patch_moved_flag_reads_move_completed_and_stays_false_without_either(self):
+        def move_envelope(mailbox):
+            return canonical(
+                action="move_and_patch",
+                data={
+                    "operation": "move_and_patch",
+                    "message_id": "move@example.test",
+                    "mailbox": mailbox,
+                    "index": {"updated": True},
+                },
+            )
+
+        native = move_envelope(
+            {
+                "copy_completed": False,
+                "move_completed": True,
+                "source_folder": "INBOX",
+                "target_folder": "Projects/Test",
+                "target_envelope_id": "22",
+            }
+        )
+        code, result = self.invoke(["--profile", "mail-desk-ok-v1"], native)
+        self.assertEqual(0, code)
+        self.assertTrue(result["moved"], "a native move reports move_completed")
+
+        neither = move_envelope(
+            {
+                "copy_completed": False,
+                "move_completed": False,
+                "source_folder": "INBOX",
+                "target_folder": "Projects/Test",
+                "target_envelope_id": "22",
+            }
+        )
+        code, result = self.invoke(["--profile", "mail-desk-ok-v1"], neither)
+        self.assertEqual(0, code)
+        self.assertFalse(result["moved"], "no completed move keeps moved false")
+
     def test_unknown_action_profile_pair_fails_closed_with_canonical_adapter_error(self):
         code, result = self.invoke(
             ["--profile", "mail-desk-status-v1"],

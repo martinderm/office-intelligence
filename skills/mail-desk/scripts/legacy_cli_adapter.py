@@ -247,7 +247,9 @@ def _legacy_ok_payload(envelope: dict[str, Any]) -> dict[str, Any]:
             legacy = {
                 "ok": True,
                 "message_id": data.get("message_id"),
-                "moved": bool(mailbox.get("copy_completed")),
+                "moved": bool(
+                    mailbox.get("move_completed") or mailbox.get("copy_completed")
+                ),
                 "source_folder": mailbox.get("source_folder"),
                 "target_folder": mailbox.get("target_folder"),
                 "new_envelope_id": mailbox.get("target_envelope_id"),

@@ -117,6 +117,12 @@ round 1, same lane): MAX_WORDS 8950 → 8975 (measured 8959 words, rounded to th
 next twenty-five). The P1 paragraph now names the closed Date reference form, the
 address group/comment/empty/duplicate exclusions, the References bracket/comma
 guard and the M09-modelled terminator limit. Floors unchanged.
+
+Orchestrator test-correction (documented, 2026-11-29, lane fix/himalaya-v3-gaps):
+MAX_WORDS 8975 → 9025 (measured 9012 words after the required v3 delete/trash
+contract, rounded to the next twenty-five). The file was already exactly at the
+previous cap (8975 words at the base), so the delete section that now names the
+resolved trash end state pushes it 37 words over. Floors unchanged.
 """
 
 from __future__ import annotations
@@ -139,10 +145,10 @@ DOC = BUNDLE_ROOT / "skills" / "mail-desk" / "references" / "batch-runner.md"
 #: reuse contract, its full-text gate/modelled-class fix round, and the
 #: issue-#103 P3 scan-profile/preview-first contract, its precise net-effect/
 #: empty-ID fix round, the P5 pacing/backoff contract, its operator-owned bound,
-#: the P1ext real-mail input class and the P1parity field-parity gates (see
-#: docstring history).
+#: the P1ext real-mail input class, the P1parity field-parity gates and the
+#: himalaya-v3 delete/trash contract (see docstring history).
 MIN_WORDS = 5300
-MAX_WORDS = 8975
+MAX_WORDS = 9025
 
 #: All mode/section headings must survive (no section removal).
 REQUIRED_SECTIONS = (

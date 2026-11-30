@@ -384,6 +384,23 @@ Die optionale [Headerdiagnose](references/cli-operations.md#begrenzte-ziel-verif
 liefert begrenzte Zeit-/Outcome-Fakten ohne Rohheader/IDs/Exception-Texte;
 sie verändert weder Verifikationsentscheidungen noch Budgets oder Trustquellen.
 
+**Move und Copy:** `move` nutzt unter dem aufgelösten v3-Profil das **native**
+`message move -f <Quelle> -t <Ziel> <Envelope-ID>` und belegt die Zielpräsenz
+danach über die Message-ID-/Subject-Verifikation im Zielordner; `message copy`
+und `message delete` laufen dort **nicht**. Ein v3-Move-Fehler propagiert und
+wird nie still durch Copy+Delete emuliert (v3 `copy` ist auf Gmail/JMAP nur
+`partial`). Ohne nativen Move bleibt der v1-Trip Copy → Verify → Delete
+byte-identisch — außer auf einem **Gmail/JMAP**-Account: dort bestimmt der
+Adapter den Backend-Typ des gewählten Accounts aus der Himalaya-Config
+(String-`backend`, v1-`backend.type` oder die einzige Mailbox-Sektion
+`gmail`/`jmap`/`imap`/`msgraph`/`maildir`/`mbox`/`pimdir`) und bricht mit
+`himalaya_move_unsupported` vor jedem Copy/Delete/Move-Kommando ab. Unbekannte,
+fehlende oder ambige Formen behalten den v1-Trip. Ein nativer
+Move ohne autoritative Message-ID bricht mit `himalaya_move_unverified` vor dem
+Kommando ab. `mail_desk_move_and_patch` meldet `move_completed` für den nativen
+Move und `copy_completed` nur für den v1-Trip. `message delete` bedeutet für
+einen Nicht-Trash-Ordner „moved to Trash"; auf dem Trash-Ordner ist es endgültig.
+
 ### Ungesendete Draft-API (`save-draft`, `delete-draft`, `replace-draft`)
 
 Die drei eigenständigen Entwurfsoperationen ([`scripts/core/drafts.py`](scripts/core/drafts.py))
@@ -426,18 +443,22 @@ Entwurf in den Drafts-Ordner legt.
 - **Löschen ohne UID MOVE:** `\Deleted` wird direkt am Envelope gesetzt und die
   markierte Nachricht danach per `folder expunge` entfernt; ein `message delete`
   (das eine Nicht-Trash-Nachricht in den Trash-Ordner verschiebt) wird bewusst
-  nicht verwendet. Unter dem aufgelösten v3-Profil gibt es keinen In-Place-Expunge:
-  `delete-draft` und der Pflicht-Löschschritt von `replace-draft` brechen **vor
-  jedem Write** mit `himalaya_expunge_unsupported` ab; ein Move-to-Trash ist kein
-  Ersatz. Das Profil stammt aus derselben begrenzten, gecachten `--version`-Probe
-  wie der Kommando-Builder (keine Mailbox-Aktion). Die Kommandos kommen aus der
-  zentralen Versionsmatrix (`1.2.x` → v1
-  byte-identisch, `3.x` → u. a. `mailbox list`, `envelope list/search -m`,
-  `message read --json`, `message add --mailbox --flag draft`, `message copy
-  -f/-t`, `message delete -m`, `flag add --flag <flag> -m`); unbekannte Versionen
-  stoppen fail-closed vor jedem Mailbox-Kommando. Unter v3 geht die kanonische
-  Rohmail ohne den v1-CRLF-Kompensator an `message add` (kein `-o plain`, kein
-  `--json` im übersetzten Kommando).
+  nicht verwendet. Himalaya v3 kennt **kein ID-selektives Expunge**: `imap
+  expunge <MAILBOX>` ist **IMAP-only** und **mailbox-weit** (alle `\Deleted`,
+  auch fremde); `message delete` ist nur in Trash endgültig. Deshalb brechen
+  `delete-draft` und der Pflicht-Löschschritt von `replace-draft` unter dem
+  aufgelösten v3-Profil **vor jedem Write** mit `himalaya_expunge_unsupported`
+  ab; ein Move-to-Trash ist kein Ersatz. Das Profil stammt aus derselben
+  begrenzten, gecachten `--version`-Probe wie der Kommando-Builder (keine
+  Mailbox-Aktion). Die Kommandos kommen aus der zentralen Versionsmatrix
+  (`1.2.x` → v1 byte-identisch, `3.x` → u. a. `mailbox list`,
+  `envelope list/search -m`, `message read --json`,
+  `message add --mailbox --flag draft`, `message copy -f/-t`,
+  `message move -f/-t`, `message delete -m`,
+  `flag add --flag <flag> -m`); unbekannte Versionen stoppen fail-closed vor
+  jedem Mailbox-Kommando. Unter v3 geht die kanonische Rohmail ohne den
+  v1-CRLF-Kompensator an `message add` (kein `-o plain`, kein `--json` im
+  übersetzten Kommando).
 - **Ersetzen:** neu zuerst, alt danach (`replace_envelope_id`); das dokumentierte
   Crash-Fenster (beide Entwürfe beobachtbar) und beide Envelope-IDs landen im
   Draft-Journal.

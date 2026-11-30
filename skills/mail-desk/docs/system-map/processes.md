@@ -105,6 +105,7 @@ Definiert in [`references/batch-runner.md`](../../references/batch-runner.md) un
 3. Führt IMAP-Operationen (Verschieben, Flaggen) atomar aus.
 4. Schreibt neue Einträge in `data/mail-desk/final-location-index.json` via atomarem Tempfile-Replace.
 5. Nach dem Copy verifiziert die Zielordner-Listung **bounded-eskalierend**: bis zu 4 Versuche mit Backoff 0.3/0.5/1.0/2.0s und einer frischen Himalaya-Listung je Versuch. Erschöpft sich das Budget, bleibt der kanonische Fehler „Target verification failed after copy." byte-identisch und trägt einen Diagnose-Suffix (Versuche, gesehene Envelopes, Kandidaten, `elapsed_ms`); dieselben Fakten gehen als freie Details in `journal.transition(...)`. Kein neuer Kanon-Zustand und kein neuer Result-Schema-Key.
+6. **Delete-Pfad gehärtet:** Bei `action.type: delete` löst `resolve_trash_folder` (v3-Rolle `trash`, v1 `\Trash`, sonst konventioneller Name `Trash`, dann dokumentierter Fallback) den Trash-Ordner **vor** dem Delete über die injizierbare `list_folders`-Dependency auf; Verifikation und `final_folder` nutzen denselben Namen. Scheitert der Katalogabruf, bricht das Item vor jedem Delete und jeder Verifikation ab (Originalursache im Fehlertext). Scheitert das Löschen im `copy_as_move`-Zweig, journalisiert der Lauf `delete_failed` mit `delete_error` und `deleted_from_source: false` und wirft weiter; `source_deleted` entsteht nur nach Erfolg, `copied`/`verified` bleiben resumierbar, und der erfolgreiche Resume-Übergang setzt `deleted_from_source: true`, leert `delete_error` und behält `copied`/`verified`. Ein v3-Move der Move-Operationen ist nativ (`message move -f/-t`), nie Copy+Delete. Die v1-Emulation (Copy+Delete) verweigert auf einem Gmail/JMAP-Account vor jedem Kommando mit `himalaya_move_unsupported`; erkannt werden der String-`backend`, die v1-Tabelle `backend.type` und die einzige Mailbox-Sektion `gmail`/`jmap`/`imap`/`msgraph`/`maildir`/`mbox`/`pimdir` (unbekannt, fehlend oder ambig ⇒ v1-Trip); ein nativer Move ohne autoritative Message-ID bricht mit `himalaya_move_unverified` ab. `mail_desk_move_and_patch` meldet `move_completed` nur für den nativen Move und `copy_completed` nur für den v1-Trip.
 
 ### Phase 4: `verify` ([`scripts/core/modes/verify.py`](../../scripts/core/modes/verify.py))
 1. Fragt die Zielordner via Himalaya ab.
@@ -380,9 +381,11 @@ Implementiert in [`scripts/core/himalaya.py`](../../scripts/core/himalaya.py):
      byte-identische Legacy-argv. v3: `translate_v3_arguments` bildet dieselbe logische Anfrage
      auf die dokumentierte v3-argv ab (`--json`, `mailbox list`, `envelope list/search -m`,
      `message read --json`/`--raw`, `message add --mailbox --flag draft` ohne `--json`,
-     `message copy -f/-t`, `message delete -m`, `flag add --flag <flag> -m`) und platziert das
-     globale `-a` nach `-c` und vor dem Subkommando; `folder expunge`/`envelope thread` haben
-     keine Abbildung bzw. werden auf die Liste abgebildet (§47).
+     `message copy -f/-t`, `message move -f/-t`, `message delete -m`,
+     `flag add --flag <flag> -m`) und platziert das
+     globale `-a` nach `-c` und vor dem Subkommando; `folder expunge` hat keine
+     ID-selektive Abbildung (`imap expunge <MAILBOX>` ist IMAP-only und mailbox-weit)
+     und wird begrenzt verweigert, `envelope thread` wird auf die Liste abgebildet (§47).
 3. **Ausführung mit Timeout:**
    - Führt den Subprozess aus; bei Überschreiten des Timeouts erfolgt sofortiger harter Abbruch ohne Retries (`himalaya_timeout`) mit den Details `timeout_seconds`, `duration_ms` und den Längen `stdout_chars`/`stderr_chars` der Partial-Pipes (`None` = 0, kein Partial-Inhalt gespeichert); der Vorrang von `stats.blocked_error` bleibt unverändert.
    - **v3-Fehlerkanal:** Bei Non-Zero unter dem v3-Profil parst der Adapter höchstens 64 KiB von `stdout` als JSON-Objekt und übernimmt nur die whitespace-kollabierten, auf 500 Zeichen begrenzten Werte `details["himalaya_error_code"]`/`details["himalaya_error_message"]` plus `details["exit_code"]`; Meldung und Transient-Klassifikation nutzen `code: error`, stderr bleibt der Fallback. Ungültiges, übergroßes oder nicht-objektförmiges stdout wird ignoriert; rohes stdout/stderr, `sources`/`backtrace`, Mail- und Konfigurationsinhalt werden nie gespeichert. v1 parst stdout nicht und behält `Himalaya failed: <stderr>` mit leeren `details`. Trifft der so gewonnene v3-Fehlertext eines der bestehenden Transient-Token, greift für Nicht-Payload-Kommandos der unveränderte Transient-Retry/Backoff; Payload-Kommandos (APPEND) bleiben genau ein Versuch.
@@ -421,7 +424,9 @@ bleibt unberührt.
    setzt `\Deleted` direkt am Envelope, `folder expunge <folder>` entfernt die markierte
    Nachricht. `message delete` wird bewusst nicht verwendet, weil es eine Nachricht
    außerhalb des Trash-Ordners in den Trash verschiebt (UID MOVE). Unter dem aufgelösten
-   v3-Profil löst `_raise_if_expunge_unsupported` das Profil über dieselbe begrenzte,
+   v3-Profil kennt Himalaya **kein ID-selektives Expunge** (`imap expunge <MAILBOX>` ist
+   IMAP-only und mailbox-weit; `message delete` ist nur in Trash endgültig). Deshalb löst
+   `_raise_if_expunge_unsupported` das Profil über dieselbe begrenzte,
    gecachte `--version`-Probe wie der Builder (keine Mailbox-Aktion) und bricht **vor jedem
    Write** mit `himalaya_expunge_unsupported` ab (kein Move-to-Trash); unbekannte/nicht
    startbare Versionen stoppen ebenso fail-closed.

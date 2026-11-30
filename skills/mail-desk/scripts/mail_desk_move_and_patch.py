@@ -24,6 +24,13 @@ from core import (
     upsert_final_index_entry,
     verify_in_target_folder,
 )
+from core.himalaya import (
+    PROFILE_V3,
+    HimalayaInvocationError,
+    resolve_himalaya_backend_type,
+    resolve_himalaya_profile_or_none,
+)
+from core.himalaya_profile import MOVE_UNSUPPORTED_REASON
 
 
 ACTION = "move_and_patch"
@@ -37,6 +44,7 @@ def _mailbox_data(
     target_envelope_id: str | None = None,
     *,
     copy_completed: bool = False,
+    move_completed: bool = False,
     target_verified: bool = False,
     source_delete_attempted: bool = False,
     source_deleted: bool | None = None,
@@ -53,6 +61,7 @@ def _mailbox_data(
             "source_envelope_id": source_envelope_id,
             "target_envelope_id": target_envelope_id,
             "copy_completed": copy_completed,
+            "move_completed": move_completed,
             "target_verified": target_verified,
             "source_delete_attempted": source_delete_attempted,
             "source_deleted": source_deleted,
@@ -111,9 +120,11 @@ def main() -> int:
     new_env_id: str | None = None
     index_path: Path | None = None
     copy_completed = False
+    move_completed = False
     target_verified = False
     source_delete_attempted = False
     source_deleted: bool | None = None
+    native_move = False
     phase = "lookup"
 
     try:
@@ -144,27 +155,54 @@ def main() -> int:
                 return 2
 
         phase = "copy"
-        run_himalaya(["message", "copy", args.target_folder, str(old_env_id), "-f", source_folder], account=args.account)
-        copy_completed = True
+        profile = resolve_himalaya_profile_or_none()
+        native_move = profile is not None and getattr(profile, "name", None) == PROFILE_V3
+        if native_move:
+            # v3 owns a native move (``-f <src> -t <tgt> <id>``).  Copy+delete is
+            # never emulated there: v3 ``copy`` is only ``partial`` on Gmail/JMAP
+            # backends, where a copy+delete can remove the target copy too.
+            phase = "move"
+            run_himalaya(
+                ["message", "move", args.target_folder, str(old_env_id), "-f", source_folder],
+                account=args.account,
+            )
+            move_completed = True
+        else:
+            backend = resolve_himalaya_backend_type(args.account)
+            if backend in ("gmail", "jmap"):
+                # The v1 trip is a copy+delete emulation; on Gmail/JMAP ``copy`` is
+                # only partial, so no mailbox command is sent.
+                phase = "move"
+                raise HimalayaInvocationError(
+                    MOVE_UNSUPPORTED_REASON,
+                    "The v1 copy+delete move emulation is disabled for Gmail/JMAP "
+                    "because copy is only partial there; no mailbox command was sent.",
+                )
+            run_himalaya(["message", "copy", args.target_folder, str(old_env_id), "-f", source_folder], account=args.account)
+            copy_completed = True
 
         phase = "verify"
         new_env_id = verify_in_target_folder(args.target_folder, target_msg_id, account=args.account)
         if not new_env_id:
             _emit_error(
-                "Message was copied but could not be verified in the target folder.",
+                "Message was moved but could not be verified in the target folder."
+                if native_move
+                else "Message was copied but could not be verified in the target folder.",
                 state="PartialFailure",
                 error_type="TargetVerificationError",
                 data=_mailbox_data(
                     target_msg_id, source_folder, args.target_folder, str(old_env_id),
-                    copy_completed=copy_completed, target_verified=False, index_path=index_path,
+                    copy_completed=copy_completed, move_completed=move_completed,
+                    target_verified=False, index_path=index_path,
                 ),
             )
             return 1
         target_verified = True
         new_env_id = str(new_env_id)
 
-        # Preserve the established best-effort source deletion behavior.
-        if source_folder != args.target_folder:
+        # Preserve the established best-effort source deletion behavior.  Only the
+        # v1 trip deletes from the source; the native v3 move already left it.
+        if not native_move and source_folder != args.target_folder:
             phase = "delete"
             source_delete_attempted = True
             try:
@@ -182,27 +220,37 @@ def main() -> int:
         phase = "index"
         upsert_final_index_entry(index_path, upsert_payload, mode="upsert-final")
     except Exception as exc:  # noqa: BLE001
-        partial = copy_completed or target_verified or source_delete_attempted
+        partial = copy_completed or move_completed or target_verified or source_delete_attempted
         messages = {
             "lookup": "Mailbox source lookup failed.",
             "copy": "Mailbox copy failed.",
-            "verify": "Target verification failed after mailbox copy.",
+            "move": "Mailbox move failed.",
+            "verify": (
+                "Target verification failed after mailbox move."
+                if native_move
+                else "Target verification failed after mailbox copy."
+            ),
             "delete": "Source deletion failed after target verification.",
             "index": "Final-location index update failed after mailbox work.",
         }
         failure_data = _mailbox_data(
             target_msg_id, source_folder, args.target_folder, str(old_env_id) if old_env_id else None,
-            new_env_id, copy_completed=copy_completed, target_verified=target_verified,
+            new_env_id, copy_completed=copy_completed, move_completed=move_completed,
+            target_verified=target_verified,
             source_delete_attempted=source_delete_attempted, source_deleted=source_deleted,
             index_path=index_path,
         )
         failure_data["failure_phase"] = phase
+        error_details: dict[str, Any] = {"phase": phase, "reason": str(exc)[:1000]}
+        reason_code = getattr(exc, "reason_code", None)
+        if reason_code:
+            error_details["reason_code"] = reason_code
         _emit_error(
             messages.get(phase, "Mailbox move and index update failed."),
             exc,
             state="PartialFailure" if partial else "Failed",
             data=failure_data,
-            error_details={"phase": phase, "reason": str(exc)[:1000]},
+            error_details=error_details,
         )
         return 1
 
@@ -212,7 +260,8 @@ def main() -> int:
             "Mailbox move and final-location index update completed.",
             _mailbox_data(
                 target_msg_id, source_folder, args.target_folder, str(old_env_id), new_env_id,
-                copy_completed=True, target_verified=True,
+                copy_completed=copy_completed, move_completed=move_completed,
+                target_verified=True,
                 source_delete_attempted=source_delete_attempted, source_deleted=source_deleted,
                 index_updated=True, index_path=index_path,
             ),

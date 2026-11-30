@@ -15,7 +15,9 @@ Use this adapter only for workspaces that access mail through a mailbox-specific
 
 - Copy, move, and delete are mailbox writes and require the core flow's explicit approval before execution.
 - For GroupWise-like backends, treat `message copy` as a de-facto move and use exactly one target per mail.
-- `scripts/mail_desk_move_and_patch.py` locates the source by normalized `Message-ID` when necessary, copies it to the target, verifies the message in that target, attempts source deletion after verification, and writes the final-location index.
+- Under the v3 profile a move is the **native** `message move -f <source> -t <target> <id>`; copy+delete is only the trip for a profile without a native move. A v3 move failure propagates and is never silently emulated: v3 `copy` is only `partial` on Gmail/JMAP backends, where copy+delete can delete the target copy too. Because of that, the v1 copy+delete emulation itself is refused on a **Gmail/JMAP** account: `resolve_himalaya_backend_type()` resolves the backend of the selected account from the Himalaya config — a string `backend`, the v1 `backend.type` table, or the account's single mailbox section `gmail`/`jmap`/`imap`/`msgraph`/`maildir`/`mbox`/`pimdir` (`smtp`/`sendmail` are transports and never name the mailbox backend) — and `op_move_message` raises `himalaya_move_unsupported` before any copy/delete/move command. Unknown or ambiguous forms (no provable value, or several different mailbox sections) keep the v1 trip. A native v3 move needs the authoritative Message-ID; without it the adapter raises `himalaya_move_unverified` before sending the move. The target presence is proven through the normal Message-ID/subject verification in the target folder on **all** backends.
+- `message delete` semantics: for a **non-trash** source the `deleted: true` of the delete operation means "moved to Trash"; called on the trash folder (`-f Trash` or the resolved trash role) the same command is **final**. The result keeps its established shape (`folder`, `envelope_id`, `deleted`) and adds no disposition field.
+- `scripts/mail_desk_move_and_patch.py` locates the source by normalized `Message-ID` when necessary, moves it natively under v3 (or copies it and attempts source deletion under v1), verifies the message in that target, and writes the final-location index. Its `mailbox` block reports `move_completed` for the native v3 move and `copy_completed` only for the v1 copy+delete trip; a v1 move on a Gmail/JMAP account fails closed with `himalaya_move_unsupported` (phase `move`) before any mailbox command, and a native move without an authoritative Message-ID fails closed with `himalaya_move_unverified`.
 - If routing is performed with the client, locate the message in the destination folder after copy or move before recording its final backend location. Do not index a source or intermediate location.
 
 ## Himalaya JSON client
@@ -123,9 +125,10 @@ subcommand).
 | Raw EML | `message export <id> -f <f> -F -d <path>` | `--json message read <id> -m <f> --raw` (base64 `data`) |
 | Draft save | `message save -o plain -f <f>` + stdin | `message add --mailbox <f> --flag draft` + stdin (no `--json`) |
 | Copy | `message copy <target> <id> -f <source>` | `--json message copy -f <source> -t <target> <id>` |
+| Move | `message copy <target> <id> -f <source>` + `message delete <id> -f <source>` (refused with `himalaya_move_unsupported` on Gmail/JMAP) | `--json message move -f <source> -t <target> <id>` (native; copy+delete only without a native move) |
 | Delete | `message delete <id> -f <f>` | `--json message delete -m <f> <id>` (moves to Trash; in Trash it is final) |
 | Flag add | `flag add <flag> <id> -f <f>` | `--json flag add --flag <flag> -m <f> <id>` (`--flag` is mandatory; only seen/answered/flagged/draft/important/junk) |
-| Expunge | `folder expunge <f>` | **no expunge** (see the draft limit below) |
+| Expunge | `folder expunge <f>` | **no ID-selective expunge**: `imap expunge <MAILBOX>` is IMAP-only and mailbox-wide; `message delete` in Trash is final (see the draft limit below) |
 
 The v1 profile keeps the byte-identical legacy argv for every caller, including
 `-o json`/`-f`/`--preview`/`-H`/`-F`/`-d`, the `-a` placement and the normalized
@@ -219,12 +222,15 @@ evidence, not an adapter run, and no live send or mailbox mutation is claimed.
 
 #### v3 expunge limit (drafts)
 
-Himalaya v3 has **no in-place expunge**, and `message delete` moves a message to
-the trash folder. Deleting an unsent draft therefore remains unsupported under
-v3: `delete_draft` and the mandatory delete step of `replace_draft` resolve the
-profile through the same bounded cached `--version` probe the command builder
-uses (a version probe is not a mailbox command) and raise
-`himalaya_expunge_unsupported` **before** any save/append/flag/delete/expunge.
+Himalaya v3 has **no ID-selective expunge**. `imap expunge <MAILBOX>` exists only
+for IMAP and acts **mailbox-wide**: it expunges every `\Deleted` message of that
+mailbox, foreign ones included. `message delete` moves a message to the trash
+folder, and inside the trash folder it is **permanent**. Deleting one unsent
+draft therefore remains unsupported under v3: `delete_draft` and the mandatory
+delete step of `replace_draft` resolve the profile through the same bounded
+cached `--version` probe the command builder uses (a version probe is not a
+mailbox command) and raise `himalaya_expunge_unsupported` **before** any
+save/append/flag/delete/expunge.
 An unknown or unstartable version fails closed before the write
 (`himalaya_version_unsupported`/`himalaya_unavailable`). They never degrade to a
 move-to-Trash, and `replace_draft` starts no replacement append.
@@ -613,8 +619,9 @@ journal.
   documents that it "moves it to the trash folder" for a non-trash folder, which is
   exactly the forbidden UID MOVE. Under the resolved v3 profile both
   `delete-draft` and `replace-draft` refuse before any write with
-  `himalaya_expunge_unsupported`, because v3 has no in-place expunge and
-  `message delete` would move to Trash.
+  `himalaya_expunge_unsupported`, because v3 has **no ID-selective expunge**:
+  `imap expunge <MAILBOX>` is IMAP-only and mailbox-wide, and `message delete`
+  would move to Trash (and is final only inside Trash).
 - **Replace (new-then-delete):** `replace-draft` appends the replacement draft first
   and deletes the old one afterwards. A crash between the two steps leaves both
   drafts observable (documented crash window); the draft journal records both

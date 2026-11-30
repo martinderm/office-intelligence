@@ -11,8 +11,11 @@ Supported profiles (fail-closed for everything else):
 * ``1.2.x`` -> ``v1``: the pinned, byte-identical legacy argv.
 * ``3.x``   -> ``v3``: ``--json``, ``-m/--mailbox``, ``mailbox list``,
   ``envelope search`` (paging ``-p/--page``), ``message read --json``/``--raw --json``,
-  ``message add`` with stdin, ``message copy -f/-t``, ``message delete -m`` and
-  ``flag add --flag <FLAG> -m`` (the v1-only ``deleted`` value fails closed).
+  ``message add`` with stdin, ``message copy -f/-t``, ``message move -f/-t``,
+  ``message delete -m`` and ``flag add --flag <FLAG> -m`` (the v1-only
+  ``deleted`` value fails closed).  v3 has **no ID-selective expunge**:
+  ``imap expunge <MAILBOX>`` is IMAP-only and mailbox-wide, so the ``folder
+  expunge`` family stays refused.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ PROBE_TIMEOUT_SECONDS = 5
 VERSION_UNSUPPORTED_REASON = "himalaya_version_unsupported"
 UNAVAILABLE_REASON = "himalaya_unavailable"
 EXPUNGE_UNSUPPORTED_REASON = "himalaya_expunge_unsupported"
+MOVE_UNSUPPORTED_REASON = "himalaya_move_unsupported"
 COMMAND_UNSUPPORTED_REASON = "himalaya_command_unsupported"
 SEARCH_QUERY_UNSUPPORTED_REASON = "himalaya_search_query_unsupported"
 FLAG_UNSUPPORTED_REASON = "himalaya_flag_unsupported"
@@ -291,7 +295,8 @@ def _translate_folder(tokens: list[str]) -> list[str]:
     if subcommand == "expunge":
         raise ProfileError(
             EXPUNGE_UNSUPPORTED_REASON,
-            "Himalaya v3 has no in-place expunge; no mailbox command was sent.",
+            "Himalaya v3 has no ID-selective expunge; `imap expunge` is IMAP-only and "
+            "mailbox-wide. No mailbox command was sent.",
         )
     raise ProfileError(COMMAND_UNSUPPORTED_REASON, "This 'folder' command has no v3 mapping.")
 
@@ -362,15 +367,18 @@ def _translate_message(tokens: list[str]) -> list[str]:
         # stdin branch (the v1 ``message save`` JSON branch bypassed stdin), so the
         # adapter never adds it and keeps the raw payload on stdin.
         return ["message", "add", "--mailbox", folder or "INBOX", "--flag", "draft"]
-    if subcommand == "copy":
+    if subcommand in ("copy", "move"):
         rest = tokens[2:]
         source, rest = _pop_option(rest, _FOLDER_FLAGS)
         positionals = _positionals(rest, value_flags=_TRANSFER_VALUE_FLAGS)
         if len(positionals) < 2:
-            raise ProfileError(COMMAND_UNSUPPORTED_REASON, "A v3 'message copy' needs target and id.")
+            raise ProfileError(
+                COMMAND_UNSUPPORTED_REASON,
+                f"A v3 'message {subcommand}' needs target and id.",
+            )
         target, envelope_id = positionals[0], positionals[1]
         return [
-            "--json", "message", "copy",
+            "--json", "message", subcommand,
             "-f", source or "INBOX",
             "-t", target,
             envelope_id,

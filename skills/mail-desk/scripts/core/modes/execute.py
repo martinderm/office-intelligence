@@ -11,6 +11,8 @@ from typing import Any, Callable, Mapping
 from ..action_log import append_action_log_entry, append_replies_needed_entry
 from ..batch_contract import validate_execute_contract
 from ..common import normalize_message_id, resolve_data_dir, resolve_final_index_path, utc_now_iso
+from ..drafts import list_folders as list_mailbox_folders
+from ..drafts import resolve_trash_folder
 from ..evidence import flush_batch_evidence
 from ..himalaya import PROFILE_V3, profile_of, run_himalaya, verify_in_target_folder
 from ..index import load_final_index, save_final_index_atomic
@@ -38,6 +40,28 @@ def _dependency(
     if dependencies and name in dependencies:
         return dependencies[name]
     return default
+
+
+def _resolved_trash_folder(
+    list_folders: Callable[..., Any],
+    resolve_trash: Callable[..., Any],
+    account: str | None,
+) -> str:
+    """Resolve the trash folder before a delete, or fail before any command.
+
+    The catalog is fetched through the injectable ``list_folders`` seam and
+    resolved by the draft-API role/special-use chain (v3 ``role: "trash"``, v1
+    ``\\Trash``, conventional ``Trash``, documented safe fallback).  A failing
+    catalog listing is re-raised with its original cause in the message, so the
+    item fails before any delete or verification command.
+    """
+    try:
+        catalog = list_folders(account=account)
+    except Exception as exc:  # noqa: BLE001 - classified fail-loud boundary
+        raise RuntimeError(
+            f"Could not list mailbox folders to resolve the Trash folder: {exc}"
+        ) from exc
+    return resolve_trash(account=account, folders=catalog)
 
 
 def _v3_read_message_id(output: object) -> str | None:
@@ -184,6 +208,8 @@ def _execute_with_journal(
     save_index = _dependency(dependencies, "save_final_index_atomic", save_final_index_atomic)
     run_mail = _dependency(dependencies, "run_himalaya", run_himalaya)
     verify_folder = _dependency(dependencies, "verify_in_target_folder", verify_in_target_folder)
+    list_folders_dep = _dependency(dependencies, "list_folders", list_mailbox_folders)
+    resolve_trash_dep = _dependency(dependencies, "resolve_trash_folder", resolve_trash_folder)
     normalize_id = _dependency(dependencies, "normalize_message_id", normalize_message_id)
     append_action = _dependency(dependencies, "append_action_log_entry", append_action_log_entry)
     append_reply = _dependency(dependencies, "append_replies_needed_entry", append_replies_needed_entry)
@@ -215,7 +241,7 @@ def _execute_with_journal(
         action = item.get("action") if isinstance(item.get("action"), dict) else {}
         action_type = str(action.get("type", "copy_as_move"))
         target = str(action.get("target_folder") or source)
-        final_folder = "Trash" if action_type == "delete" else target
+        final_folder = target
         final_env = record.get("final_envelope_id")
         routing_ok = False
         index_ok = message_id in index_items
@@ -291,22 +317,51 @@ def _execute_with_journal(
                     journal.transition(record, "delete_started", final_envelope_id=str(final_env), final_folder=target)
                     try:
                         run_mail(["message", "delete", env_id, "-f", source], account=account, timeout=20, max_retries=2)
-                    except Exception:
-                        # Best-effort deletion for backends like GroupWise where copy acts as move/expunge
-                        pass
-                    journal.transition(record, "source_deleted", final_envelope_id=str(final_env), final_folder=target)
+                    except Exception as delete_error:
+                        # Never swallow this: the copy/verify milestones stay
+                        # resumable, but a source_deleted that never happened must
+                        # not be journaled (best-effort backends such as GroupWise
+                        # are exactly where the delete can fail).
+                        journal.transition(
+                            record,
+                            "delete_failed",
+                            error=f"delete failed: {delete_error}",
+                            delete_error=str(delete_error),
+                            deleted_from_source=False,
+                            final_envelope_id=str(final_env),
+                            final_folder=target,
+                        )
+                        raise RuntimeError(
+                            f"Source delete failed after the verified copy: delete error: {delete_error}"
+                        ) from delete_error
+                    journal.transition(
+                        record,
+                        "source_deleted",
+                        deleted_from_source=True,
+                        delete_error="",
+                        final_envelope_id=str(final_env),
+                        final_folder=target,
+                    )
                     _checkpoint(dependencies, "after_delete", item)
                 routing_ok = True
             elif action_type == "delete":
                 if not has_completed_step(record, "source_deleted"):
-                    journal.transition(record, "delete_started")
+                    # Resolve the trash role/special-use name before the delete and
+                    # use it for the verification and the reported final folder.
+                    trash_folder = _resolved_trash_folder(
+                        list_folders_dep, resolve_trash_dep, account
+                    )
+                    final_folder = trash_folder
+                    journal.transition(record, "delete_started", final_folder=trash_folder)
                     run_mail(["message", "delete", env_id, "-f", source], account=account, timeout=20, max_retries=2)
-                    verified = verify_folder("Trash", message_id, subject=str(item.get("subject", "")), from_addr=str(item.get("from", "")), date_str=str(item.get("date", "")), account=account)
+                    verified = verify_folder(trash_folder, message_id, subject=str(item.get("subject", "")), from_addr=str(item.get("from", "")), date_str=str(item.get("date", "")), account=account)
                     if not verified:
-                        raise RuntimeError("Trash verification failed after delete.")
+                        raise RuntimeError(f"{trash_folder} verification failed after delete.")
                     final_env = str(verified)
-                    journal.transition(record, "source_deleted", final_envelope_id=final_env, final_folder="Trash")
+                    journal.transition(record, "source_deleted", final_envelope_id=final_env, final_folder=trash_folder)
                     _checkpoint(dependencies, "after_delete", item)
+                elif record.get("final_folder"):
+                    final_folder = str(record["final_folder"])
                 routing_ok = True
             else:
                 try:
