@@ -182,12 +182,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--account",
         "-a",
         type=str,
-        default=None,
+        default=argparse.SUPPRESS,
         help="Himalaya account name (optional).",
     )
     common_parent.add_argument(
         "--json",
         action="store_true",
+        default=argparse.SUPPRESS,
         help="Output in standard JSON envelope format.",
     )
 
@@ -351,6 +352,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
 
     args = parser.parse_args(argv)
+    if not hasattr(args, "account"):
+        args.account = None
+    if not hasattr(args, "json"):
+        args.json = False
     if getattr(args, "drop_attachments", False) and getattr(args, "attach", None):
         parser.error("--drop-attachments and --attach exclude each other.")
     return args
