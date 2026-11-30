@@ -2550,19 +2550,25 @@ Ein einmaliger `himalaya envelope thread -f <folder> -o json`-Prozess pro Scan
 liefert die dazu nötige `id → message-id`-Map. **Kein** `imaplib`, keine
 Credentials, kein `UIDVALIDITY`, kein Cache über den Scan hinaus; PR #101 und
 die MIME-/Anhangsstrecke bleiben unberührt. `envelope thread` ist **v1-only**;
-unter dem v3-Profil leitet dieselbe Map aus einer begrenzten
-`envelope list`-Seite (`messageId`/`inReplyTo`) ab (§47), und ein Fehler
-deaktiviert weiterhin nur den Accelerator.
+`_scan_unprocessed_emails` prüft vorab via `_is_active_v3_profile()` und
+bewahrt unter v1 die eager `['thread', 'list', ...]`-Aufrufreihenfolge,
+während unter v3 `v3_envelope_skip_entry` direkt inline ausgewertet wird (kein
+`envelope thread`/`-s 500`-Subprozess); `load_envelope_thread_map` bleibt für
+direkte Aufrufer erhalten (§47); ein Fehler deaktiviert weiterhin nur den
+Accelerator.
 
 **Module und Verträge:**
 - [`scripts/core/known_skip.py`](../../scripts/core/known_skip.py) (neu):
   `is_well_formed_message_id` (normalisiert: genau ein `@`, keine Leer-/
   Steuerzeichen, keine `<`/`>`, nichtleere Seiten, Domain nicht `generated`),
   `parse_envelope_thread_map`, `load_envelope_thread_map`,
-  `thread_map_hit`, `canonical_envelope_id`.
+  `thread_map_hit`, `v3_envelope_skip_entry`, `canonical_envelope_id`.
 - [`scripts/mail_desk_batch_runner.py`](../../scripts/mail_desk_batch_runner.py):
-  `_scan_unprocessed_emails` baut bei `skip_known` genau eine Map pro Scan und
-  prüft vor jedem Einzel-Read `id` + identisches `subject` + Index-Treffer. Nur
+  `_scan_unprocessed_emails` nutzt `_is_active_v3_profile()` sowie
+  `_ListedEnvelopes`/`_listing_profile`, um bei `skip_known` unter v1 eager
+  genau eine Map pro Scan vor dem Listing zu bauen und unter v3
+  `v3_envelope_skip_entry` inline zu nutzen, und prüft vor jedem Einzel-Read
+  `id` + `subject` + Index-Treffer (`skip_known=False` überspringt nie). Nur
   die Facades für `inspect`/`draft`/`pipeline` laufen in einer
   `transport_stats_session`; das Ergebnis trägt `transport_stats`, und eine
   Nachbedingung macht ein verschlucktes Blocked-Flag wieder zum strukturierten
@@ -3251,11 +3257,14 @@ Live-Nachweis des Adapters:** alle Pfade sind hermetisch getestet, ohne echten
 Himalaya-Prozess, Mailbox, Netz oder Credentials.
 
 **Thread-Map und Aufrufstellen:** `known_skip.load_envelope_thread_map` nutzt
-unter v1 den einen `envelope thread`-Prozess; v3 hat kein Thread-Kommando. Der
-Loader sendet die logische v1-Anfrage, die zentrale Abbildung übersetzt sie unter
-v3 in eine begrenzte `envelope list`-Seite (`-s 500`), und das Profil des
-zurückgegebenen Outputs wählt den Decoder (keine zusätzliche Vorab-Probe). Ein
-Fehler deaktiviert nur den Accelerator (`{}`), der Scan bleibt fail-closed.
+unter v1 den einen `envelope thread`-Prozess; v3 hat kein Thread-Kommando. Im
+Batch-Scan (`_scan_unprocessed_emails`) wird unter v3 kein Thread-Map-Aufruf
+mehr gestartet, sondern `known_skip.v3_envelope_skip_entry` inline auf dem
+bereits geladenen Listing ausgewertet. Für direkte Aufrufer von
+`load_envelope_thread_map` bleibt die zentrale Abbildung aktiv (logische
+v1-Anfrage → unter v3 `--json envelope list -s 500`, Profilwahl aus dem
+Output ohne Vorab-Probe). Ein Fehler deaktiviert nur den Accelerator (`{}`),
+der Scan bleibt fail-closed.
 Sent-Indexer, `mailbox_preflight`, Readiness, `modes/execute`, `modes/inspect`, Client,
 Batch-Runner und `mail_desk_move_and_patch` verwenden die zentrale Abbildung und
 den profilrichtigen Decoder; v3-Read nutzt die JSON-View, nicht den v1-Headertext.

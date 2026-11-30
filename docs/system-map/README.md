@@ -834,8 +834,14 @@ Message-ID`. Ein Envelope aus `envelope list` wird ohne Einzel-Read
 eindeutig einer Message-ID aus `final-location-index.json` zuordnet. Alles
 andere läuft unverändert über `get_single_email_details`. Kein `imaplib`, keine
 Credentials, kein `UIDVALIDITY`, kein Cache über den Scan hinaus; PR #101 bleibt
-unberührt. `envelope thread` ist **v1-only**: unter dem v3-Profil wird dieselbe
-Map aus einer begrenzten `envelope list`-Seite (`messageId`/`inReplyTo`) abgeleitet
+unberührt. `envelope thread` ist **v1-only**: `_scan_unprocessed_emails`
+prüft vorab über `_is_active_v3_profile()`, ob das v3-Profil aktiv ist, und
+lädt die Thread-Map unter v1 weiterhin eager vor dem Listing (unveränderte
+`['thread', 'list', ...]`-Aufrufreihenfolge). Unter dem v3-Profil entfällt der
+Thread-Map-Aufruf und `v3_envelope_skip_entry` wird direkt inline aus dem
+normalisierten `envelope list`/`envelope search`-Ergebnis ausgewertet (kein
+`envelope thread`-/`-s 500`-Subprozess, kein `listing_envelope_thread_map`-Step),
+während `load_envelope_thread_map` für direkte Aufrufer abwärtskompatibel bleibt
 (L2-Map §47); ein Fehler deaktiviert weiterhin nur den Accelerator.
 
 **Fail-closed:** F1 Map nur aus genau einem erfolgreichen Prozess mit gültigem

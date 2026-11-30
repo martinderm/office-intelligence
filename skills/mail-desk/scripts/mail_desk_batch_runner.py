@@ -64,6 +64,7 @@ from core import (
     verify_in_target_folder,
 )
 from core.envelope import build_error, build_success, emit_json
+from core import himalaya as _himalaya_mod
 from core.himalaya import (
     MAX_TRANSPORT_PACING_MS,
     PROFILE_V3,
@@ -76,10 +77,11 @@ from core.himalaya import (
     last_transport_stats,
     profile_of,
     reset_transport_stats,
+    resolve_himalaya_profile_or_none,
     transport_stats_session,
 )
 from core.himalaya_normalize import MAX_V3_PAGES
-from core.known_skip import load_envelope_thread_map, thread_map_hit
+from core.known_skip import load_envelope_thread_map, thread_map_hit, v3_envelope_skip_entry
 from core.progress import abort_active_trackers
 from core.scan_source_reuse import ScanSourceContext
 from core.sent_handoff import SentHandoffError
@@ -156,6 +158,38 @@ def get_envelopes_list(folder: str, account: str | None = None, max_size: int = 
     return []
 
 
+_DEFAULT_RUN_HIMALAYA = run_himalaya
+_DEFAULT_BUILD_HIMALAYA_COMMAND = _himalaya_mod.build_himalaya_command
+
+
+def _is_active_v3_profile() -> bool:
+    """Return True only when the real ``run_himalaya`` seam resolves Himalaya v3."""
+    if (
+        run_himalaya is not _DEFAULT_RUN_HIMALAYA
+        or _himalaya_mod.run_himalaya is not _DEFAULT_RUN_HIMALAYA
+        or _himalaya_mod.build_himalaya_command is not _DEFAULT_BUILD_HIMALAYA_COMMAND
+    ):
+        return False
+    try:
+        profile = resolve_himalaya_profile_or_none()
+    except (HimalayaInvocationError, AssertionError):
+        return False
+    return profile is not None and profile.name == PROFILE_V3
+
+
+class _ListedEnvelopes(list):
+    """List of normalized envelopes carrying the producing CLI profile."""
+
+    def __init__(self, items: list[dict[str, Any]], *, profile: str | None = None) -> None:
+        super().__init__(items)
+        self.profile = profile
+
+
+def _listing_profile(envs: Any) -> str | None:
+    """Return the producing CLI profile attached to ``envs``, if any."""
+    return getattr(envs, "profile", None)
+
+
 def get_oldest_envelopes(folder: str, count: int, account: str | None = None) -> list[dict[str, Any]]:
     """Fetch the absolute oldest envelopes from a folder reliably using order by date asc."""
     last_error: Exception | None = None
@@ -171,7 +205,7 @@ def get_oldest_envelopes(folder: str, count: int, account: str | None = None) ->
         )
         if profile_of(out) == PROFILE_V3:
             envs = _decode_envelope_pages(out, args, account, 90, max_pages=1)
-            return envs[:count]
+            return _ListedEnvelopes(envs[:count], profile=PROFILE_V3)
         if "[" in out:
             out = out[out.find("["):]
         envs = json.loads(out)
@@ -191,10 +225,11 @@ def get_oldest_envelopes(folder: str, count: int, account: str | None = None) ->
         try:
             args = ["-o", "json", "envelope", "list", "-f", folder, "-s", test_size]
             out = run_himalaya(args, account=account, timeout=180, max_retries=2, purpose="list")
-            if profile_of(out) == PROFILE_V3:
+            is_v3_fallback = profile_of(out) == PROFILE_V3
+            if is_v3_fallback:
                 envs = _decode_envelope_pages(out, args, account, 180, max_pages=1)
                 if not envs:
-                    return []
+                    return _ListedEnvelopes([], profile=PROFILE_V3)
             else:
                 if "[" in out:
                     out = out[out.find("["):]
@@ -205,6 +240,8 @@ def get_oldest_envelopes(folder: str, count: int, account: str | None = None) ->
                     slice_count = min(count, len(envs))
                     oldest = envs[-slice_count:]
                     oldest.reverse()
+                    if is_v3_fallback:
+                        return _ListedEnvelopes(oldest, profile=PROFILE_V3)
                     return oldest
         except HimalayaInvocationError as exc:
             if exc.reason_code in (TRANSPORT_BLOCKED_REASON, "himalaya_partial_listing_error"):
@@ -510,7 +547,7 @@ def _scan_unprocessed_emails(
     signature_index = build_signature_index(dd)
 
     thread_map: dict[str, Any] = {}
-    if skip_known:
+    if skip_known and not _is_active_v3_profile():
         if tracker:
             tracker.step("listing_envelope_thread_map")
         thread_map = load_envelope_thread_map(
@@ -584,7 +621,8 @@ def _scan_unprocessed_emails(
             max_retries=2,
             purpose="list",
         )
-        if profile_of(out) == PROFILE_V3:
+        is_v3_listing = profile_of(out) == PROFILE_V3
+        if is_v3_listing:
             # v3 maps the same composed query to ``envelope search`` with
             # ``date:D``/``--sort``; the live shape is the schema object and the
             # top-level array is the compatibility shape.  Both are normalized
@@ -615,12 +653,15 @@ def _scan_unprocessed_emails(
                 continue
             inspected_eids.add(eid)
 
-            # Issue #103: a fail-closed thread-map hit may suppress the read, but
-            # only with an identical id + subject and a Message-ID that is already
-            # in the final-location index.  A hit never produces collected data;
-            # every miss, mismatch or unknown id falls through to the read below.
-            thread_entry = thread_map_hit(thread_map, env)
-            if thread_entry is not None and thread_entry.message_id in known_items:
+            # Issue #103: a fail-closed skip hit (inline under v3, thread-map
+            # under v1) may suppress the read, but only with a validated id,
+            # subject and a Message-ID already in the final-location index.
+            skip_entry = (
+                v3_envelope_skip_entry(env)
+                if is_v3_listing
+                else thread_map_hit(thread_map, env)
+            ) if skip_known else None
+            if skip_entry is not None and skip_entry.message_id in known_items:
                 known_count += 1
                 skipped_known += 1
                 # OUT-P1: the public wrapper emits one aggregated summary per
@@ -690,6 +731,8 @@ def _scan_unprocessed_emails(
         if not candidate_envs:
             return [], 0, 0
 
+        is_v3_listing = _listing_profile(candidate_envs) == PROFILE_V3
+
         if order != "oldest":
             candidate_envs.reverse()
 
@@ -699,12 +742,15 @@ def _scan_unprocessed_emails(
                 continue
             inspected_eids.add(eid)
 
-            # Issue #103: a fail-closed thread-map hit may suppress the read, but
-            # only with an identical id + subject and a Message-ID that is already
-            # in the final-location index.  A hit never produces collected data;
-            # every miss, mismatch or unknown id falls through to the read below.
-            thread_entry = thread_map_hit(thread_map, env)
-            if thread_entry is not None and thread_entry.message_id in known_items:
+            # Issue #103: a fail-closed skip hit (inline under v3, thread-map
+            # under v1) may suppress the read, but only with a validated id,
+            # subject and a Message-ID already in the final-location index.
+            skip_entry = (
+                v3_envelope_skip_entry(env)
+                if is_v3_listing
+                else thread_map_hit(thread_map, env)
+            ) if skip_known else None
+            if skip_entry is not None and skip_entry.message_id in known_items:
                 known_count += 1
                 skipped_known += 1
                 # OUT-P1: the public wrapper emits one aggregated summary per
