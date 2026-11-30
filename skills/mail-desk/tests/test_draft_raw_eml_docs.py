@@ -20,6 +20,7 @@ from core import draft_raw_eml as dre  # noqa: E402
 
 DOCS = {
     "SKILL": MAIL_DESK_ROOT / "SKILL.md",
+    "drafts-and-attachments": MAIL_DESK_ROOT / "references" / "drafts-and-attachments.md",
     "cli-operations": MAIL_DESK_ROOT / "references" / "cli-operations.md",
     "himalaya": MAIL_DESK_ROOT / "references" / "backends" / "himalaya.md",
     "L2 README": MAIL_DESK_ROOT / "docs" / "system-map" / "README.md",
@@ -52,8 +53,11 @@ class DocumentationContractTests(unittest.TestCase):
                        "Message-ID", "Kein zweiter Schreibpfad"):
             self.assertIn(needle, cli, f"cli-operations lacks {needle}")
         skill = self.text("SKILL")
-        for needle in ("save-raw-draft", "save_raw_draft", "10 MiB", "CRLF", "keinen zweiten Schreibpfad"):
+        for needle in ("save-raw-draft", "save_raw_draft", "10 MiB", "CRLF", "keinen zweiten Schreibpfad", "references/drafts-and-attachments.md"):
             self.assertIn(needle, skill, f"SKILL lacks {needle}")
+        drafts_doc = self.text("drafts-and-attachments")
+        for needle in ("save-raw-draft", "save_raw_draft", "10 MiB", "CRLF", "keinen zweiten Schreibpfad"):
+            self.assertIn(needle, drafts_doc, f"drafts-and-attachments lacks {needle}")
 
     def test_every_reason_code_is_documented_and_exists_in_the_implementation(self) -> None:  # D1
         cli = self.text("cli-operations")
@@ -95,9 +99,9 @@ class DocumentationContractTests(unittest.TestCase):
         cli = self.text("cli-operations")
         for needle in ("Teil-Header", "`Content-*`", "Date", "RFC 5322", "Adresse", "Trailing", "'account'"):
             self.assertIn(needle, cli, f"cli-operations lacks {needle}")
-        skill = self.text("SKILL")
+        drafts_doc = self.text("drafts-and-attachments")
         for needle in ("Content-*", "Teil-Header", "Adresslisten-Grammatik"):
-            self.assertIn(needle, skill, f"SKILL lacks {needle}")
+            self.assertIn(needle, drafts_doc, f"drafts-and-attachments lacks {needle}")
         for name in ("L2 README", "L2 processes", "L1 README"):
             text = self.text(name)
             for needle in ("Content-*", "raw_eml_part_header_invalid"):
@@ -117,7 +121,7 @@ class DocumentationContractTests(unittest.TestCase):
             self.assertNotIn(stale, cli, f"cli-operations still says: {stale}")
         self.assertNotRegex(cli, r"Alle Header, auch `Bcc`/`X-Unsent`, bleiben erhalten\s+und werden verglichen;")
         for name, needles in {
-            "SKILL": ("64", "RFC 2231", "Teil-Header-Werte", "part[n]"),
+            "drafts-and-attachments": ("64", "RFC 2231", "Teil-Header-Werte", "part[n]"),
             "L2 README": ("Teil-Header-Werte", "64 MIME-Teile", "RFC 2231", "ASCII-Ziffern"),
             "L2 processes": ("Teil-Header-Werte", "raw_eml_part_count_exceeded", "ASCII-Ziffern", "Anführungszeichen"),
             "L2 objects": ("MAX_MIME_PARTS", "parts", "Teil-Header"),
@@ -139,7 +143,7 @@ class DocumentationContractTests(unittest.TestCase):
         self.assertNotIn("und ASCII-Leerzeichen;", cli)
         self.assertNotRegex(cli, r"darf weder `Content-Disposition:\s+attachment` noch einen `name`/`filename` tragen;")
         for name, needles in {
-            "SKILL": ("Parameterposition", "Python 3.12", "Kommentaren"),
+            "drafts-and-attachments": ("Parameterposition", "Python 3.12", "Kommentaren"),
             "L2 README": ("Parameterposition", "Python 3.12", "Kommentaren"),
             "L2 processes": ("Parameterposition", "Python 3.12", "Kommentaren"),
             "L1 README": ("Parameterposition", "Kommentaren", "Python 3.12"),
@@ -148,6 +152,7 @@ class DocumentationContractTests(unittest.TestCase):
             for needle in needles:
                 self.assertIn(needle, text, f"{name} lacks {needle}")
         self.assertNotRegex(self.text("SKILL"), r"akzeptieren nur ASCII-Ziffern und ASCII-Leerraum")
+        self.assertNotRegex(self.text("drafts-and-attachments"), r"akzeptieren nur ASCII-Ziffern und ASCII-Leerraum")
         self.assertNotRegex(self.text("L2 README"), r"außerhalb von Anführungszeichen abgewiesen")
         self.assertNotRegex(self.text("L2 processes"), r"außerhalb von Anführungszeichen werden abgewiesen")
         self.assertNotRegex(self.text("L1 README"), r"nur ASCII-Ziffern und\s+ASCII-Leerraum")
@@ -162,14 +167,14 @@ class DocumentationContractTests(unittest.TestCase):
         self.assertIn("112 Testmodule", readme)
 
     def test_the_manifest_schema_in_the_docs_names_account(self) -> None:  # D1 (finding 4)
-        for name in ("cli-operations", "SKILL", "L2 README"):
+        for name in ("cli-operations", "SKILL", "drafts-and-attachments", "L2 README"):
             self.assertIn("account", self.text(name))
         self.assertIn("`eml`/`folder`/`account`", self.text("L2 README"))
         self.assertIn("`account`", self.text("cli-operations"))
 
     def test_no_machine_specific_absolute_paths_in_the_new_documentation(self) -> None:  # portability
         pattern = re.compile(r"[A-Za-z]:[\\/](?:users|Users)|/home/|/Users/")
-        for name in ("SKILL", "cli-operations", "himalaya", "L2 README", "L1 README", "L2 processes", "L2 objects", "L2 effects"):
+        for name in ("SKILL", "drafts-and-attachments", "cli-operations", "himalaya", "L2 README", "L1 README", "L2 processes", "L2 objects", "L2 effects"):
             section = self.text(name)
             index = section.find("Raw-EML")
             if index >= 0:

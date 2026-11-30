@@ -98,7 +98,7 @@ fremden Filemaps. Journale bleiben `journal_not_managed`.
 Alle Einträge tragen `action: "none"`, `foreign_reference_risk: "unknown"`,
 `safe_to_delete: false` und `safe_to_move: false`; manuelles Verschieben/Löschen
 liegt außerhalb des Produktvertrags. Die #22-Felder der Filemap ändern sich durch
-diese Policy nicht. Details: [SKILL.md](../SKILL.md#retention-policy).
+diese Policy nicht. Details: [only-file-and-retention.md](only-file-and-retention.md#retention-policy).
 
 ## Scan-Provenienz: `exclude_dirs` (Issue #2)
 
@@ -110,5 +110,5 @@ inventarisierte Dateien aus ausgeschlossenen Verzeichnissen zurück. Das JSON-Sc
 prüft Array und sichere relative Einträge; Normalisierung, Komponentenvergleich
 und Inventar-Scope sind semantische Runtime-Prüfungen.
 Die Konverter-Ausgabe und die lesbare Filemap tragen dieselbe Provenienz.
-Konfiguration und konservatives Cleanup sind in [SKILL.md](../SKILL.md#verzeichnisausschlüsse-pro-storage-exclude_dirs-issue-2)
+Konfiguration und konservatives Cleanup sind in [storage-schema-and-exclusions.md](storage-schema-and-exclusions.md#exclude-dirs)
 beschrieben. Ausgeschlossene Alt-Artefakte bleiben auf Disk, fehlen aber im aktiven Inventar.

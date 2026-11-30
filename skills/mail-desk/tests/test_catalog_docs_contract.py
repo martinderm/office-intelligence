@@ -26,6 +26,7 @@ import unittest
 
 MAIL_DESK_ROOT = Path(__file__).resolve().parents[1]
 SKILL_DOC = MAIL_DESK_ROOT / "SKILL.md"
+CATALOG_RULES_DOC = MAIL_DESK_ROOT / "references" / "attachment-evaluation-and-rules.md"
 BATCH_RUNNER_DOC = MAIL_DESK_ROOT / "references" / "batch-runner.md"
 TOPIC_CATALOG_SKILL_DOC = MAIL_DESK_ROOT.parent / "topic-catalog-entry" / "SKILL.md"
 
@@ -53,10 +54,15 @@ class _DocsContractTestCase(unittest.TestCase):
 
 
 class DeskSignalsCatalogSkillDocTests(_DocsContractTestCase):
-    """``skills/mail-desk/SKILL.md`` documents the workspace desk-signals catalog."""
+    """``skills/mail-desk/SKILL.md`` routes to ``attachment-evaluation-and-rules.md`` for catalog details."""
 
     def setUp(self) -> None:
-        self.text = self.read_doc(SKILL_DOC)
+        self.skill_text = self.read_doc(SKILL_DOC)
+        self.text = self.read_doc(CATALOG_RULES_DOC)
+
+    def test_skill_doc_routes_to_desk_signals_catalog_reference(self) -> None:
+        self.assertIn(CATALOG_RELATIVE_PATH, self.skill_text)
+        self.assertIn("references/attachment-evaluation-and-rules.md", self.skill_text)
 
     def test_skill_doc_names_the_workspace_catalog_and_its_path(self) -> None:
         self.assertIn(
