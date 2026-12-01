@@ -240,9 +240,17 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    `gmail`/`jmap`/`imap`-Sektion des gewählten Accounts; unbekannt oder ambig ⇒
    v1-Trip) vor jedem Kommando mit
    `himalaya_move_unsupported`; ein nativer Move ohne autoritative Message-ID
-   verweigert mit `himalaya_move_unverified`. `mail_desk_move_and_patch` meldet
+   verweigert mit `himalaya_move_unverified`. `mail_desk_move_and_patch` prüft bei
+   fehlender Index-Quelle zuerst `INBOX` vor dem Multi-Ordner-Sweep und meldet
    `move_completed` für den nativen Move und `copy_completed` nur für den
-   v1-Trip. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
+   v1-Trip. Unter v3 versucht `search_mailbox` zuerst `envelope search mid:<id>`
+   und fällt bei leerem/nicht-fatalem Ergebnis auf normalisierten `Message-ID`-Abgleich
+   in der abgerufenen `envelope list`-Seite (sowie bei Einzelordner-Suche begrenzt
+   via `--page-token` bis `MAX_V3_PAGES`) zurück, während Timeout, Query-Refusal
+   und inkompatibles JSON fail-closed bleiben. `mail_desk_himalaya_client --input`
+   (`execute_manifest`) weist leere, widersprüchliche (`operations` + `items`)
+   oder fehlerhafte Manifeste (inkl. Singular `operation`) fail-closed ab und
+   behält die Eingabedatei auf der Platte. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
    `references`), v3-Suchwerte werden pimdir-konform gequotet (`subject:"…"`), und
    der v1-CRLF-Kompensator des stdin-APPEND entfällt unter v3. Der Adapter ist
    hermetisch getestet, ohne Live-Mailbox-Nachweis.

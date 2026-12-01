@@ -4192,10 +4192,11 @@ def search_mailbox(
         try:
             out = run_himalaya(["-o", "json", "envelope", "list", "-f", fld, "-s", str(page_size)], account=account, timeout=30)
             if profile_of(out) == PROFILE_V3:
-                # v3 answers with the Message-ID in the listing.  The ID lookup
-                # is one server-side ``envelope search mid:<id>`` per folder;
-                # no per-envelope header read starts.
-                decode_v3_envelope_output(out)  # fail closed on an invalid page
+                # v3 answers with the Message-ID in the listing.  Try
+                # server-side ``envelope search mid:<id>`` first, then fall back
+                # to the already-fetched listing (and bounded pagination on
+                # single-folder sweeps) when the server index misses it.
+                list_entries, list_next_page = decode_v3_envelope_output(out)
                 if not target_mids:
                     if query_str:
                         raise HimalayaInvocationError(
@@ -4203,31 +4204,95 @@ def search_mailbox(
                             "The v3 adapter has no documented translation for a free-text search; the sweep stopped.",
                         )
                     return found_in_folder
+                matched_mids: set[str] = set()
+                seen_keys: set[tuple[str, str]] = set()
+
+                def _record_v3_match(env: dict[str, Any]) -> None:
+                    eid = str(env.get("id", ""))
+                    key = (fld, eid)
+                    if key in seen_keys:
+                        return
+                    seen_keys.add(key)
+                    norm_mid = normalize_message_id(str(env.get("message_id") or ""))
+                    if norm_mid:
+                        matched_mids.add(norm_mid)
+                    from_info = env.get("from")
+                    from_str = (
+                        f"{str(from_info.get('name') or '')} {str(from_info.get('addr') or '')}"
+                        if isinstance(from_info, dict)
+                        else ""
+                    )
+                    found_in_folder.append(
+                        {
+                            "folder": fld,
+                            "envelope_id": eid,
+                            "message_id": norm_mid,
+                            "subject": str(env.get("subject") or ""),
+                            "from": from_str.strip(),
+                            "date": str(env.get("date") or ""),
+                        }
+                    )
+
                 for wanted_mid in sorted(target_mids):
                     ensure_within_deadline()
-                    search_out = run_himalaya(
-                        ["-o", "json", "envelope", "list", "-f", fld, "-s", str(page_size), "mid", wanted_mid],
-                        account=account,
-                        timeout=30,
-                    )
-                    entries, _next_page = decode_v3_envelope_output(search_out)
+                    try:
+                        search_out = run_himalaya(
+                            ["-o", "json", "envelope", "list", "-f", fld, "-s", str(page_size), "mid", wanted_mid],
+                            account=account,
+                            timeout=30,
+                        )
+                        entries, _next_page = decode_v3_envelope_output(search_out)
+                    except HimalayaInvocationError as exc:
+                        if exc.reason_code in (
+                            "himalaya_timeout",
+                            SEARCH_QUERY_UNSUPPORTED_REASON,
+                            himalaya_normalize.JSON_INCOMPATIBLE_REASON,
+                        ):
+                            raise
+                        entries = []
                     for env in entries:
-                        from_info = env.get("from")
-                        from_str = (
-                            f"{str(from_info.get('name') or '')} {str(from_info.get('addr') or '')}"
-                            if isinstance(from_info, dict)
-                            else ""
+                        _record_v3_match(env)
+
+                unmatched_mids = target_mids - matched_mids
+                if unmatched_mids:
+                    for env in list_entries:
+                        env_mid = normalize_message_id(str(env.get("message_id") or ""))
+                        if env_mid in unmatched_mids:
+                            _record_v3_match(env)
+                            unmatched_mids = target_mids - matched_mids
+                            if not unmatched_mids:
+                                break
+
+                if unmatched_mids and list_next_page and len(folders) == 1:
+                    next_token: str | None = list_next_page
+                    pages_fetched = 1
+                    while next_token and unmatched_mids and pages_fetched < himalaya_normalize.MAX_V3_PAGES:
+                        ensure_within_deadline()
+                        page_out = run_himalaya(
+                            [
+                                "-o",
+                                "json",
+                                "envelope",
+                                "list",
+                                "-f",
+                                fld,
+                                "-s",
+                                str(page_size),
+                                "--page-token",
+                                next_token,
+                            ],
+                            account=account,
+                            timeout=30,
                         )
-                        found_in_folder.append(
-                            {
-                                "folder": fld,
-                                "envelope_id": str(env.get("id", "")),
-                                "message_id": str(env.get("message_id") or ""),
-                                "subject": str(env.get("subject") or ""),
-                                "from": from_str.strip(),
-                                "date": str(env.get("date") or ""),
-                            }
-                        )
+                        page_entries, next_token = decode_v3_envelope_output(page_out)
+                        pages_fetched += 1
+                        for env in page_entries:
+                            env_mid = normalize_message_id(str(env.get("message_id") or ""))
+                            if env_mid in unmatched_mids:
+                                _record_v3_match(env)
+                                unmatched_mids = target_mids - matched_mids
+                                if not unmatched_mids:
+                                    break
                 return found_in_folder
             if "[" in out:
                 out = out[out.find("["):]
