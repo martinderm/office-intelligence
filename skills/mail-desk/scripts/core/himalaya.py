@@ -3982,6 +3982,8 @@ def verify_in_target_folder(
     norm_target = normalize_message_id(target_msg_id)
     if diagnostics is not None:
         diagnostics["header_reads"] = []
+    if not norm_target:
+        return None
 
     def _header_matches(cid: str, phase: str) -> bool:
         started = time.monotonic() if diagnostics is not None else None
@@ -4039,13 +4041,21 @@ def verify_in_target_folder(
         out = run_himalaya(["-o", "json", "envelope", "list", "-f", target_folder, "-s", "150"], account=account, timeout=30, max_retries=2)
         if profile_of(out) == PROFILE_V3:
             entries, _next_page = decode_v3_envelope_output(out)
-            for entry in entries:
-                if entry.get("message_id") != norm_target:
-                    continue
-                if subject and str(entry.get("subject") or "").strip().lower() != subject.strip().lower():
-                    continue
-                return str(entry["id"])
-            return None
+            msg_id_matches = [
+                entry
+                for entry in entries
+                if entry.get("id") is not None
+                and normalize_message_id(str(entry.get("message_id") or "")) == norm_target
+            ]
+            _record_listing(len(entries), len(msg_id_matches))
+            if not msg_id_matches:
+                return None
+            if subject:
+                wanted_subject = subject.strip().lower()
+                for entry in msg_id_matches:
+                    if str(entry.get("subject") or "").strip().lower() == wanted_subject:
+                        return str(entry["id"])
+            return str(msg_id_matches[0]["id"])
         if "[" in out:
             out = out[out.find("["):]
         envelopes = json.loads(out)

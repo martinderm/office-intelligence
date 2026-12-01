@@ -1225,3 +1225,10 @@ Tests: `skills/mail-desk/tests/test_sent_ledger_adapter.py`,
 `skills/mail-desk/tests/test_sent_ledger_consumer_harness.py`,
 `skills/mail-desk/tests/sent_ledger_consumer_harness.py`,
 `skills/mail-desk/tests/test_sent_ledger_inventory_tools.py`.
+
+### Issue #160 — Himalaya-v3 `verify_in_target_folder` `messageId`-first Matching & Diagnose
+
+- **Fail-Closed & v3-Matching:** `verify_in_target_folder` (`skills/mail-desk/scripts/core/himalaya.py`) liefert bei leerer normalisierter Ziel-Message-ID `None` und prüft unter dem v3-Profil das via `decode_v3_envelope_output` gelesene Listing primär nach normalisierter `message_id` (mit Befüllung von `envelopes_seen` und `candidate_count` in `diagnostics`).
+- **Duplikate & Subject-Abweichungen:** Bei mehreren Treffern derselben `message_id` gewinnt ein exakter case-insensitiver Subject-Treffer; weicht der Listing-Betreff durch Emoji, Spacing oder Kürzung ab, gewinnt der erste (neueste-zuerst) `message_id`-Treffer (wirkt einheitlich für `execute` und `reconcile`).
+- **Verweise:** [Mail-Desk L2](../../skills/mail-desk/docs/system-map/README.md), [Himalaya-Backend](../../skills/mail-desk/references/backends/himalaya.md), Tests: `skills/mail-desk/tests/test_issue160_v3_verify_msgid.py`.
+

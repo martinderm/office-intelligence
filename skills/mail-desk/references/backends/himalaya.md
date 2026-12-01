@@ -244,6 +244,13 @@ a partial object yields `false` with empty `cc`/`references`. `message read
 --raw --json` supplies `{data, mime, size}` and the base64 is decoded under the
 existing size/regular-file bounds. `envelope search` returns the same envelope
 shape as `envelope list` (`total` is `null`).
+`verify_in_target_folder` fails closed (`None`) when `normalize_message_id(target_msg_id)`
+is empty; under the v3 profile it decodes the listing with
+`decode_v3_envelope_output`, matches entries by normalized `message_id`, records
+`envelopes_seen` and `candidate_count` in `diagnostics`, prefers an exact
+case-insensitive `subject` match among duplicate `message_id` hits, and falls
+back to the first (newest-first) `message_id` match when the listed subject
+differs (e.g. emoji/spacing/truncation).
 
 **Test basis and limit:** the v1 and v3 mappings are exercised hermetically
 (scripted version output and scripted JSON at both transport seams; no real
