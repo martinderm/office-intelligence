@@ -3312,9 +3312,12 @@ und `final_folder`. Ein Delete-Fehler wird als `delete_failed` mit
 entsteht nur bei Erfolg und setzt dort `deleted_from_source: true` sowie einen
 geleerten `delete_error`.
 
+**Zielordner-Verifikation (`verify_in_target_folder`, Issue #160):** Ist `normalize_message_id(target_msg_id)` leer, bricht `verify_in_target_folder` fail-closed mit `None` ab. Unter dem v3-Profil decodiert es das Zielordner-Listing via `decode_v3_envelope_output`, sammelt alle Einträge mit passender normalisierter `message_id` und gültiger `id`, meldet `envelopes_seen` und `candidate_count` über `_record_listing`, bevorzugt bei Duplikaten einen exakten case-insensitiven Subject-Treffer und fällt bei abweichendem Listing-Subject (z. B. Emoji-/Kürzungs-/Spacing-Differenzen) auf den ersten (neueste-zuerst) `message_id`-Treffer zurück; dies behebt sowohl `modes/execute` als auch `modes/reconcile`.
+
 **Tests:** `tests/himalaya_v3_fixtures.py` (Fixture-Modul),
 `tests/test_himalaya_v3_cli_profile.py`, `tests/test_himalaya_v3_json_adapter.py`,
-`tests/test_himalaya_v3_callsites.py`, `tests/test_himalaya_v3_live_fix.py` —
+`tests/test_himalaya_v3_callsites.py`, `tests/test_himalaya_v3_live_fix.py`,
+`tests/test_issue160_v3_verify_msgid.py` —
 hermetisch über beide Transportschienen (`subprocess.run`, `_POPEN`); die
 Ablösung des Hint-Patches durch die echte Probe, der profilabhängige
 `-c`-Token, der begrenzte v3-stdout-Fehlerkanal, die Timeout-Längen und die
