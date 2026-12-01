@@ -244,7 +244,7 @@ class V3ErrorChannelTests(unittest.TestCase):
                 himalaya.run_himalaya(["folder", "list"])
         error = raised.exception
         self.assertEqual("himalaya_command_failed", error.reason_code)
-        self.assertEqual("Himalaya failed: ", str(error))
+        self.assertEqual("Himalaya failed: exit code 1", str(error))
         self.assertNotIn("himalaya_error_code", error.details)
         self.assertNotIn("himalaya_error_message", error.details)
 

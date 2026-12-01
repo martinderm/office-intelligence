@@ -3303,6 +3303,14 @@ autoritative Message-ID bricht mit `himalaya_move_unverified` vor dem Kommando
 ab. `mail_desk_move_and_patch` meldet im `mailbox`-Block `move_completed: true`
 für den nativen Move und setzt `copy_completed` nur für den v1-Trip; die
 Verify-Fehlermeldung nennt entsprechend „moved" bzw. „copied".
+`modes/execute` (`copy_as_move` bei `target != source`) nutzt unter `PROFILE_V3`
+(via `dependencies["use_v3_native_move"]` oder `resolve_himalaya_profile_or_none()`
+bei `run_mail is run_himalaya`, fail-closed `False`) ebenfalls natives
+`message move`, behält die Meilensteine (`copy_started` → `copied` → `verified`
+→ `source_deleted` mit `deleted_from_source: true`, `delete_error: ""`) bei,
+überspringt `message delete` und wirft bei fehlgeschlagener Verifikation
+`"Target verification failed after move."`; unter v1 bleibt `copy` → `verify`
+→ `delete` unverändert.
 `message delete` bedeutet für einen Nicht-Trash-Ordner „moved to Trash"
 (`deleted: true`), auf dem Trash-Ordner ist es endgültig; `modes/execute` löst
 den Trash-Ordner vor dem Delete über `resolve_trash_folder` (v3-Rolle `trash`,
@@ -3314,10 +3322,11 @@ geleerten `delete_error`.
 
 **Tests:** `tests/himalaya_v3_fixtures.py` (Fixture-Modul),
 `tests/test_himalaya_v3_cli_profile.py`, `tests/test_himalaya_v3_json_adapter.py`,
-`tests/test_himalaya_v3_callsites.py`, `tests/test_himalaya_v3_live_fix.py` —
+`tests/test_himalaya_v3_callsites.py`, `tests/test_himalaya_v3_live_fix.py`,
+`tests/test_issue159_v3_native_move.py` —
 hermetisch über beide Transportschienen (`subprocess.run`, `_POPEN`); die
 Ablösung des Hint-Patches durch die echte Probe, der profilabhängige
-`-c`-Token, der begrenzte v3-stdout-Fehlerkanal, die Timeout-Längen und die
+`-c`-Token, der begrenzte v3-stdout-Fehlerkanal (inkl. `message`/`errors`-Auswertung und `stdout`/`exit code <N>`-Fallback), die Timeout-Längen und die
 echten Header-/Flag-/Payload-Formen sind Teil der Evidenz.
 
 **Vertrag:** [`references/backends/himalaya.md`](../../references/backends/himalaya.md#version-profile-and-command-matrix-12x--3x),
