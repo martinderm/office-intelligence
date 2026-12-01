@@ -14,7 +14,13 @@ from ..common import normalize_message_id, resolve_data_dir, resolve_final_index
 from ..drafts import list_folders as list_mailbox_folders
 from ..drafts import resolve_trash_folder
 from ..evidence import flush_batch_evidence
-from ..himalaya import PROFILE_V3, profile_of, run_himalaya, verify_in_target_folder
+from ..himalaya import (
+    PROFILE_V3,
+    profile_of,
+    resolve_himalaya_profile_or_none,
+    run_himalaya,
+    verify_in_target_folder,
+)
 from ..index import load_final_index, save_final_index_atomic
 from ..progress import BatchProgressTracker
 from ..recovery import BatchRecoveryJournal, cleanup_recovery_temp_files, has_completed_step, stable_batch_id
@@ -40,6 +46,22 @@ def _dependency(
     if dependencies and name in dependencies:
         return dependencies[name]
     return default
+
+
+def _use_v3_native_move(
+    dependencies: Mapping[str, Any] | None,
+    run_mail: Callable[..., Any],
+) -> bool:
+    """Return True when ``copy_as_move`` should dispatch native v3 ``message move``."""
+    if dependencies and "use_v3_native_move" in dependencies:
+        return bool(dependencies["use_v3_native_move"])
+    if run_mail is run_himalaya:
+        try:
+            profile = resolve_himalaya_profile_or_none()
+        except Exception:  # noqa: BLE001 - fail-closed to v1 copy+delete
+            return False
+        return profile is not None and getattr(profile, "name", None) == PROFILE_V3
+    return False
 
 
 def _resolved_trash_folder(
@@ -95,7 +117,7 @@ def run_execute_mode(
     data_dir: Path | None = None,
     index_path: Path | None = None,
     *,
-    dependencies: Mapping[str, Callable[..., Any]] | None = None,
+    dependencies: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Route each item, then serially persist its verified operational record."""
     return _execute_with_journal(
@@ -186,7 +208,7 @@ def _execute_with_journal(
     account: str | None,
     data_dir: Path | None,
     index_path: Path | None,
-    dependencies: Mapping[str, Callable[..., Any]] | None,
+    dependencies: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
     """Run the H4 durable per-item state machine.
 
@@ -217,6 +239,7 @@ def _execute_with_journal(
     now = _dependency(dependencies, "utc_now_iso", utc_now_iso)
     auto_resolve = _dependency(dependencies, "auto_resolve_replies_from_sent", auto_resolve_replies_from_sent)
     sleep = _dependency(dependencies, "sleep", time.sleep)
+    native_move = _use_v3_native_move(dependencies, run_mail)
 
     dd = data_dir or resolve_data()
     idx_p = index_path or resolve_index(data_dir=dd)
@@ -273,7 +296,10 @@ def _execute_with_journal(
                     raise RuntimeError("Previously copied target could not be verified; reconcile before retry.")
                 if not final_env:
                     journal.transition(record, "copy_started")
-                    run_mail(["message", "copy", target, env_id, "-f", source], account=account, timeout=45, max_retries=2)
+                    if native_move:
+                        run_mail(["message", "move", target, env_id, "-f", source], account=account, timeout=45, max_retries=2)
+                    else:
+                        run_mail(["message", "copy", target, env_id, "-f", source], account=account, timeout=45, max_retries=2)
                     journal.transition(record, "copied")
                     _checkpoint(dependencies, "after_copy", item)
                     # Bounded escalating retry: every attempt sleeps its backoff
@@ -309,40 +335,52 @@ def _execute_with_journal(
                             candidates=verify_diagnostic_facts.get("verify_candidates"),
                             elapsed=verify_diagnostic_facts["verify_elapsed_ms"],
                         )
-                        raise RuntimeError("Target verification failed after copy.")
+                        verify_action = "move" if native_move else "copy"
+                        raise RuntimeError(f"Target verification failed after {verify_action}.")
                     final_env = str(verified)
                     journal.transition(record, "verified", final_envelope_id=final_env, final_folder=target)
                     _checkpoint(dependencies, "after_verify", item)
                 if not has_completed_step(record, "source_deleted"):
-                    journal.transition(record, "delete_started", final_envelope_id=str(final_env), final_folder=target)
-                    try:
-                        run_mail(["message", "delete", env_id, "-f", source], account=account, timeout=20, max_retries=2)
-                    except Exception as delete_error:
-                        # Never swallow this: the copy/verify milestones stay
-                        # resumable, but a source_deleted that never happened must
-                        # not be journaled (best-effort backends such as GroupWise
-                        # are exactly where the delete can fail).
+                    if native_move:
                         journal.transition(
                             record,
-                            "delete_failed",
-                            error=f"delete failed: {delete_error}",
-                            delete_error=str(delete_error),
-                            deleted_from_source=False,
+                            "source_deleted",
+                            deleted_from_source=True,
+                            delete_error="",
                             final_envelope_id=str(final_env),
                             final_folder=target,
                         )
-                        raise RuntimeError(
-                            f"Source delete failed after the verified copy: delete error: {delete_error}"
-                        ) from delete_error
-                    journal.transition(
-                        record,
-                        "source_deleted",
-                        deleted_from_source=True,
-                        delete_error="",
-                        final_envelope_id=str(final_env),
-                        final_folder=target,
-                    )
-                    _checkpoint(dependencies, "after_delete", item)
+                        _checkpoint(dependencies, "after_delete", item)
+                    else:
+                        journal.transition(record, "delete_started", final_envelope_id=str(final_env), final_folder=target)
+                        try:
+                            run_mail(["message", "delete", env_id, "-f", source], account=account, timeout=20, max_retries=2)
+                        except Exception as delete_error:
+                            # Never swallow this: the copy/verify milestones stay
+                            # resumable, but a source_deleted that never happened must
+                            # not be journaled (best-effort backends such as GroupWise
+                            # are exactly where the delete can fail).
+                            journal.transition(
+                                record,
+                                "delete_failed",
+                                error=f"delete failed: {delete_error}",
+                                delete_error=str(delete_error),
+                                deleted_from_source=False,
+                                final_envelope_id=str(final_env),
+                                final_folder=target,
+                            )
+                            raise RuntimeError(
+                                f"Source delete failed after the verified copy: delete error: {delete_error}"
+                            ) from delete_error
+                        journal.transition(
+                            record,
+                            "source_deleted",
+                            deleted_from_source=True,
+                            delete_error="",
+                            final_envelope_id=str(final_env),
+                            final_folder=target,
+                        )
+                        _checkpoint(dependencies, "after_delete", item)
                 routing_ok = True
             elif action_type == "delete":
                 if not has_completed_step(record, "source_deleted"):

@@ -668,6 +668,22 @@ def _load_bounded_v3_stdout_json(stream: bytes | str | None) -> dict[str, Any] |
     return payload if isinstance(payload, dict) else None
 
 
+def _bounded_plain_v3_stdout(stream: bytes | str | None) -> str:
+    """Return bounded collapsed non-JSON stdout for v3 error fallback, else empty."""
+    if isinstance(stream, bytes):
+        raw = stream
+    elif isinstance(stream, str):
+        raw = stream.encode("utf-8", errors="replace")
+    else:
+        return ""
+    collapsed = _collapse_bounded_text(
+        _decode_process_stream(raw[:_V3_ERROR_STDOUT_LIMIT_BYTES])
+    )
+    if not collapsed or collapsed.startswith("{") or collapsed.startswith("["):
+        return ""
+    return collapsed
+
+
 def _parse_v3_stdout_error(stream: bytes | str | None) -> tuple[str, str] | None:
     """Parse the bounded v3 non-zero error object from child stdout.
 
@@ -685,10 +701,26 @@ def _parse_v3_stdout_error(stream: bytes | str | None) -> tuple[str, str] | None
     if payload is None:
         return None
     code = _collapse_bounded_text(payload.get("code"))
-    message = _collapse_bounded_text(payload.get("error"))
-    if not code and not message:
-        return None
-    return code, message
+    message = _collapse_bounded_text(payload.get("error")) or _collapse_bounded_text(
+        payload.get("message")
+    )
+    if code or message:
+        return code, message
+    errors = payload.get("errors")
+    if isinstance(errors, list):
+        for entry in errors:
+            if isinstance(entry, str):
+                text = _collapse_bounded_text(entry)
+                if text:
+                    return "", text
+            elif isinstance(entry, dict):
+                entry_code = _collapse_bounded_text(entry.get("code"))
+                entry_message = _collapse_bounded_text(entry.get("error")) or _collapse_bounded_text(
+                    entry.get("message")
+                )
+                if entry_code or entry_message:
+                    return entry_code, entry_message
+    return None
 
 
 def _parse_v3_partial_listing_error(stream: bytes | str | None) -> dict[str, Any] | None:
@@ -1865,6 +1897,30 @@ def run_himalaya(
                 failure_details: dict[str, Any] = {}
                 if profile_name == PROFILE_V3:
                     failure_details["exit_code"] = res.returncode
+                    # Exit code 3 partial-listing JSON carries an ``errors`` list
+                    # alongside ``envelopes``/``mailboxes`` and must be handled
+                    # before general stdout error parsing.
+                    partial = (
+                        _parse_v3_partial_listing_error(res.stdout)
+                        if res.returncode == 3
+                        else None
+                    )
+                    if partial is not None:
+                        failure_details.update(partial)
+                        if stats is not None and stats.record_error(
+                            command_class,
+                            "himalaya_partial_listing_error",
+                            duration_ms=duration_ms,
+                            exit_code=res.returncode,
+                            item_scoped=item_scoped,
+                            envelope_id=envelope_id,
+                        ):
+                            raise stats.blocked_error(command_class)
+                        raise HimalayaInvocationError(
+                            "himalaya_partial_listing_error",
+                            f"Himalaya v3 partial listing error (exit code 3): {partial['errors_count']} error(s)",
+                            failure_details,
+                        )
                     # v3 writes its structured error as JSON on stdout and leaves
                     # stderr empty; only the bounded code/error survive.
                     v3_error = _parse_v3_stdout_error(res.stdout)
@@ -1875,24 +1931,11 @@ def run_himalaya(
                         if v3_message:
                             failure_details["himalaya_error_message"] = v3_message
                         err_msg = ": ".join(part for part in (v3_code, v3_message) if part)
-                    elif res.returncode == 3:
-                        partial = _parse_v3_partial_listing_error(res.stdout)
-                        if partial is not None:
-                            failure_details.update(partial)
-                            if stats is not None and stats.record_error(
-                                command_class,
-                                "himalaya_partial_listing_error",
-                                duration_ms=duration_ms,
-                                exit_code=res.returncode,
-                                item_scoped=item_scoped,
-                                envelope_id=envelope_id,
-                            ):
-                                raise stats.blocked_error(command_class)
-                            raise HimalayaInvocationError(
-                                "himalaya_partial_listing_error",
-                                f"Himalaya v3 partial listing error (exit code 3): {partial['errors_count']} error(s)",
-                                failure_details,
-                            )
+                    if not err_msg:
+                        err_msg = (
+                            _bounded_plain_v3_stdout(res.stdout)
+                            or f"exit code {res.returncode}"
+                        )
                 # Check for transient connection errors
                 if _is_transient_himalaya_error(err_msg):
                     if stats is not None and stats.record_error(

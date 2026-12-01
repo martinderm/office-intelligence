@@ -16,6 +16,8 @@ before decoding or parsing; oversized inputs cannot trigger an unbounded read.
 
 ## 1. Systemübersicht
 
+**Issue #162 (`--order newest` Top-Down-Paging & v3 `after`/`before`-Queries):** `skills/mail-desk/scripts/mail_desk_batch_runner.py` ergänzt `get_newest_envelopes()` für direktes Top-Down-Paging ohne Umkehrung (`_ListedEnvelopes(..., profile=PROFILE_V3)` mit `max_pages=1` unter v3, v1-JSON-Liste ohne `.reverse()`, fail-closed Propagation von `TRANSPORT_BLOCKED_REASON` und `himalaya_partial_listing_error`); `_scan_unprocessed_emails()` nutzt bei `order="newest"` direkt `get_newest_envelopes()` statt `get_oldest_envelopes()` + `.reverse()`, sodass Postfächer mit `>300` Mails die neuesten Envelopes nicht abschneiden und v3-Inline-`skip_known` aktiv bleibt. `skills/mail-desk/scripts/core/himalaya_profile.py::_translate_query()` übersetzt `after <D>`/`after:<D>` in `date:<D>..` und `before <D>`/`before:<D>` in `date:..<D>` und weist leere, mehrteilige oder `..`-Werte fail-closed mit `himalaya_search_query_unsupported` ab.
+
 **Issue #122 (Disjunkte `output_dir`-Prüfung im Full-Sync):** `skills/cloud-atlas/scripts/convert_cloud_docs.py` prüft vor dem Full-Sync-Loop (nach dem `--only-file`-Early-Return und vor Verzeichnisanlage, Konvertierung oder Orphan-Cleanup) über `validate_non_overlapping_output_dirs`, dass alle effektiven `output_dir`-Pfade der Geschwister-Storages im jeweiligen Projekt-, Topic- oder Subtopic-Scope (inklusive `--storage-id`-Filter und `--output-dir`-Override) weder identisch noch verschachtelt sind; bei Kollision bricht der Lauf mit `ConversionRunError("config", ...)` ab.
 
 **Issue #149 (Progressive-Disclosure-Modularisierung):** `skills/mail-desk/SKILL.md`
@@ -242,7 +244,9 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    `himalaya_move_unsupported`; ein nativer Move ohne autoritative Message-ID
    verweigert mit `himalaya_move_unverified`. `mail_desk_move_and_patch` meldet
    `move_completed` für den nativen Move und `copy_completed` nur für den
-   v1-Trip. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
+   v1-Trip; `modes/execute` (`copy_as_move` bei `target != source`) nutzt unter
+   `PROFILE_V3` ebenfalls natives `message move` samt Zielverifikation und
+   überspringt `message delete` (Journal-Meilensteine bleiben erhalten). Der v3-Fehlerkanal (`_parse_v3_stdout_error` + `run_himalaya`) wertet neben `code`/`error` auch `message` und `errors`-Listen aus und fällt bei leerem `stderr`/JSON auf begrenzten `stdout` oder `exit code <N>` zurück. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
    `references`), v3-Suchwerte werden pimdir-konform gequotet (`subject:"…"`), und
    der v1-CRLF-Kompensator des stdin-APPEND entfällt unter v3. Der Adapter ist
    hermetisch getestet, ohne Live-Mailbox-Nachweis.
