@@ -3312,7 +3312,8 @@ dafür den Backend-Typ des gewählten Accounts aus der Himalaya-Config — Strin
 zählen nicht) — und liefert bei fehlender, ungültiger oder ambiger Form `None`,
 dann bleibt der v1-Trip. Ein nativer Move ohne
 autoritative Message-ID bricht mit `himalaya_move_unverified` vor dem Kommando
-ab. `mail_desk_move_and_patch` meldet im `mailbox`-Block `move_completed: true`
+ab. `mail_desk_move_and_patch` prüft bei fehlender Index-Quelle zuerst `INBOX`
+vor dem Multi-Ordner-Sweep, meldet im `mailbox`-Block `move_completed: true`
 für den nativen Move und setzt `copy_completed` nur für den v1-Trip; die
 Verify-Fehlermeldung nennt entsprechend „moved" bzw. „copied".
 `modes/execute` (`copy_as_move` bei `target != source`) nutzt unter `PROFILE_V3`
@@ -3322,7 +3323,16 @@ bei `run_mail is run_himalaya`, fail-closed `False`) ebenfalls natives
 → `source_deleted` mit `deleted_from_source: true`, `delete_error: ""`) bei,
 überspringt `message delete` und wirft bei fehlgeschlagener Verifikation
 `"Target verification failed after move."`; unter v1 bleibt `copy` → `verify`
-→ `delete` unverändert.
+→ `delete` unverändert. Unter v3 versucht
+`search_mailbox` zuerst `envelope search mid:<id>` und fällt bei leerem oder
+nicht-fatal fehlgeschlagenem Treffer auf den normalisierten `Message-ID`-Abgleich
+auf der bereits abgerufenen `envelope list`-Seite (plus begrenztes `--page-token`-Paging
+bis `MAX_V3_PAGES` bei Einzelordner-Suche) zurück; Timeout, Query-Refusal und
+inkompatibles JSON bleiben fail-closed. `mail_desk_himalaya_client.py --input`
+(`execute_manifest`) weist fehlende `operations`/`items` (inkl. Hinweis auf
+singuläres `operation`), widersprüchliche `operations`+`items`, Nicht-Listen und
+leere Operationslisten fail-closed per `ValueError` ab und löscht die
+Eingabedatei dabei nicht.
 `message delete` bedeutet für einen Nicht-Trash-Ordner „moved to Trash"
 (`deleted: true`), auf dem Trash-Ordner ist es endgültig; `modes/execute` löst
 den Trash-Ordner vor dem Delete über `resolve_trash_folder` (v3-Rolle `trash`,

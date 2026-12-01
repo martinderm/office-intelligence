@@ -141,7 +141,13 @@ def main() -> int:
                 mailbox = item["mailbox"]
 
         if not source_folder or not old_env_id:
-            matches = search_mailbox(message_ids=[target_msg_id], account=args.account)
+            matches = search_mailbox(
+                message_ids=[target_msg_id],
+                folders=["INBOX"],
+                account=args.account,
+            )
+            if not matches:
+                matches = search_mailbox(message_ids=[target_msg_id], account=args.account)
             if matches:
                 source_folder = matches[0].get("folder")
                 old_env_id = matches[0].get("envelope_id")

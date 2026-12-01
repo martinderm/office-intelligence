@@ -1101,13 +1101,25 @@ def execute_manifest(manifest_path: Path, account: str | None = None) -> dict[st
         manifest_account = None
         delete_on_success = True
     elif isinstance(mdata, dict):
-        ops = mdata.get("operations") or mdata.get("items") or []
+        has_operations = "operations" in mdata
+        has_items = "items" in mdata
+        if has_operations and has_items:
+            raise ValueError("Manifest must not specify both 'operations' and 'items'.")
+        if not has_operations and not has_items:
+            if "operation" in mdata:
+                raise ValueError(
+                    "Manifest uses singular 'operation'; expected 'operations' list."
+                )
+            raise ValueError("Manifest must contain an 'operations' (or 'items') list.")
+        ops = mdata["operations"] if has_operations else mdata["items"]
         manifest_account = mdata.get("account")
         delete_on_success = bool(mdata.get("delete_input_on_success", True))
     else:
         raise ValueError("Manifest must be a JSON object or a list of operations.")
     if not isinstance(ops, list):
         raise ValueError("Manifest operations must be a list.")
+    if len(ops) == 0:
+        raise ValueError("Manifest must contain at least one operation.")
 
     results = []
     all_succeeded = True
@@ -1287,7 +1299,7 @@ def execute_manifest(manifest_path: Path, account: str | None = None) -> dict[st
 
     # Handle deletion on success
     input_deleted = False
-    if all_succeeded and delete_on_success:
+    if all_succeeded and delete_on_success and ops:
         try:
             manifest_path.unlink()
             input_deleted = True
@@ -1493,7 +1505,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001
         operation = "manifest" if args.input else (args.subcommand.replace("-", "_") if args.subcommand else "unknown")
         if machine_mode:
-            _emit_error(operation, "Himalaya operation failed.", exc)
+            msg = _bounded_reason(exc) if args.input and isinstance(exc, ValueError) else "Himalaya operation failed."
+            _emit_error(operation, msg, exc)
         else:
             print(f"Error: {str(exc)[:1000]}", file=sys.stderr)
         return 1
