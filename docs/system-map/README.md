@@ -242,7 +242,9 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    `himalaya_move_unsupported`; ein nativer Move ohne autoritative Message-ID
    verweigert mit `himalaya_move_unverified`. `mail_desk_move_and_patch` meldet
    `move_completed` für den nativen Move und `copy_completed` nur für den
-   v1-Trip. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
+   v1-Trip; `modes/execute` (`copy_as_move` bei `target != source`) nutzt unter
+   `PROFILE_V3` ebenfalls natives `message move` samt Zielverifikation und
+   überspringt `message delete` (Journal-Meilensteine bleiben erhalten). Der v3-Fehlerkanal (`_parse_v3_stdout_error` + `run_himalaya`) wertet neben `code`/`error` auch `message` und `errors`-Listen aus und fällt bei leerem `stderr`/JSON auf begrenzten `stdout` oder `exit code <N>` zurück. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
    `references`), v3-Suchwerte werden pimdir-konform gequotet (`subject:"…"`), und
    der v1-CRLF-Kompensator des stdin-APPEND entfällt unter v3. Der Adapter ist
    hermetisch getestet, ohne Live-Mailbox-Nachweis.
