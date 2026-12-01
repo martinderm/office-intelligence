@@ -19,6 +19,7 @@ Use this adapter only for workspaces that access mail through a mailbox-specific
 - `message delete` semantics: for a **non-trash** source the `deleted: true` of the delete operation means "moved to Trash"; called on the trash folder (`-f Trash` or the resolved trash role) the same command is **final**. The result keeps its established shape (`folder`, `envelope_id`, `deleted`) and adds no disposition field.
 - `scripts/mail_desk_move_and_patch.py` locates the source by normalized `Message-ID` when necessary (checking `INBOX` first before falling back to an all-folder sweep), moves it natively under v3 (or copies it and attempts source deletion under v1), verifies the message in that target, and writes the final-location index. Under v3, `search_mailbox` still tries `envelope search mid:<id>` first and falls back to normalized `Message-ID` matching on the fetched `envelope list` page (plus bounded `nextPage` pagination up to `MAX_V3_PAGES` on single-folder searches) when server-side `mid:` search misses an unindexed message; timeout, unsupported-query, and incompatible-JSON errors remain fail-closed. Its `mailbox` block reports `move_completed` for the native v3 move and `copy_completed` only for the v1 copy+delete trip; a v1 move on a Gmail/JMAP account fails closed with `himalaya_move_unsupported` (phase `move`) before any mailbox command, and a native move without an authoritative Message-ID fails closed with `himalaya_move_unverified`.
 - `scripts/mail_desk_himalaya_client.py --input` (`execute_manifest`) fails closed (`ValueError`, exit 1, input file preserved on disk) on malformed or empty manifests: dict manifests must provide exactly one of `operations` or `items` (rejecting both present, missing both—explicitly naming singular `operation` when present—non-list values, or empty lists).
+- `scripts/core/modes/execute.py` (`copy_as_move` with `target != source`) dispatches native `message move` under `PROFILE_V3` (via explicit `dependencies["use_v3_native_move"]` or `resolve_himalaya_profile_or_none()` when `run_mail is run_himalaya`, fail-closed to `False`), preserves the recovery-journal milestones (`copy_started` -> `copied` -> `verified` -> `source_deleted` with `deleted_from_source=True` and `delete_error=""`), skips `message delete`, and raises `"Target verification failed after move."` on verify failure; v1 (`use_v3_native_move=False`) preserves `message copy` -> `verify_folder` -> `message delete`.
 - If routing is performed with the client, locate the message in the destination folder after copy or move before recording its final backend location. Do not index a source or intermediate location.
 
 ## Himalaya JSON client
@@ -70,10 +71,18 @@ Use this adapter only for workspaces that access mail through a mailbox-specific
   übernimmt ausschließlich die whitespace-kollabierten, auf 500 Zeichen
   begrenzten Werte `details["himalaya_error_code"]`/`details["himalaya_error_message"]`
   plus `details["exit_code"]` (unter v3 bei jedem Non-Zero-Exit gesetzt, auch bei
-  ungültigem stdout). Exception-Meldung und Transient-Klassifikation
-  nutzen dann `code: error`; stderr bleibt der Fallback. Ungültiges, übergroßes
-  oder nicht-objektförmiges stdout wird ignoriert; rohes stdout/stderr,
-  `sources`/`backtrace`, Mail- und Konfigurationsinhalt werden nie gespeichert.
+  ungültigem stdout). `_parse_v3_stdout_error` prüft neben `code`/`error` auch
+  ein Top-Level-`message` sowie das erste nicht-leere `str`- oder
+  `dict`-Element (`code`/`error`/`message`) in `errors`. Exception-Meldung und
+  Transient-Klassifikation nutzen dann `code: error`; stderr bleibt der
+  Fallback, und falls nach `stderr` + JSON-Parsing weiterhin kein Fehlertext
+  vorliegt, greift unter v3 für reines Nicht-JSON-`stdout` ein Fallback auf
+  begrenzten, kollabierten `stdout` (vor dem Dekodieren auf 64 KiB begrenzt)
+  oder sonst `exit code <N>`, sodass `"Himalaya failed: "` nie leer endet.
+  Ungültiges, übergroßes oder nicht-objektförmiges/nicht-passendes JSON auf
+  `stdout` wird ignoriert (fällt auf `exit code <N>` zurück); rohes
+  stdout/stderr, `sources`/`backtrace`, Mail- und Konfigurationsinhalt werden
+  nie gespeichert.
   Bei v3 Exit Code `3` mit Teil-Listing-JSON (nicht-leere `errors`-Liste plus
   `envelopes`-/`mailboxes`-Liste) wirft der Adapter fail-closed
   `himalaya_partial_listing_error` mit `exit_code: 3`, `errors_count`,
@@ -83,11 +92,17 @@ Use this adapter only for workspaces that access mail through a mailbox-specific
   `exit_code: 3`.
   Das v1-Profil parst stdout nicht und behält die unveränderte Meldung
   `Himalaya failed: <stderr>` mit leeren `details`.
-- **Bounded Oldest-First Listing (v3):** `get_oldest_envelopes()` decodiert den
+- **Bounded Oldest-First & Direct Newest-First Listing (v3):** `get_oldest_envelopes()` decodiert den
   primären v3-`oldest-first`-Aufruf mit `max_pages=1` (ignoriert `nextPage`),
   gibt eine saubere leere v3-Antwort direkt als `[]` ohne Fallback-Schleife
   zurück und propagiert `himalaya_partial_listing_error` sowie anhaltende
   Listing-Fehler fail-closed als `HimalayaInvocationError` (kein stilles `[]`).
+  `get_newest_envelopes()` ruft direkt top-down `envelope list -f <folder> -s <count>`
+  ohne Umkehrung auf (v3 mit `max_pages=1` als `_ListedEnvelopes(..., profile=PROFILE_V3)`
+  für aktiven Inline-`skip_known`, v1 als JSON-Liste `[:count]`, bei `count > 200`
+  mit beschränktem Fallback `[min(count, 200), 100]` und fail-closed Propagation
+  von `TRANSPORT_BLOCKED_REASON` / `himalaya_partial_listing_error`). `_scan_unprocessed_emails()`
+  nutzt bei `order="newest"` direkt `get_newest_envelopes()` ohne `.reverse()`.
 - **Transient-Text (v3):** Trifft der so gewonnene v3-Fehlertext eines der
   bestehenden Transient-Token (z. B. `connection reset`, `timed out`), greift für
   Nicht-Payload-Kommandos der unveränderte Transient-Retry mit unverändertem
@@ -154,13 +169,15 @@ passes the same config file under its native spelling (see the profile-specific
 `HIMALAYA_CONFIG` stays the only config override.
 
 The logical search forms are translated, not invented: `subject <q>` becomes
-`subject:<q>`, `date <D>` becomes `date:D`, `mid|from|to|is <value>` becomes
+`subject:<q>`, `date <D>` becomes `date:D`, `after <D>`/`after:<D>` becomes
+`date:<D>..`, `before <D>`/`before:<D>` becomes `date:..<D>`, `mid|from|to|is <value>` becomes
 `<field>:<value>`, and `order by date asc|desc` (separate tokens, one token or a
 trailing phrase of a composed query) becomes `--sort oldest-first|newest-first`.
 Values follow the pimdir query language: a value with whitespace, a quote, a
 backslash or a reserved leading `~`/`/`/`{` becomes one double-quoted,
 backslash-escaped phrase (`subject:"Rechnung Q4"`, `from:"Ada Lovelace"`); the
-structured `date`/`is` values stay single tokens, and an empty value is refused.
+structured `date`/`is` values stay single tokens, and empty, whitespace, or `..`
+range values in `after`/`before` are refused fail-closed.
 `--page <n>` becomes `-p <n>`. Any other query shape fails closed with
 `himalaya_search_query_unsupported`; nothing is silently dropped. A free-text
 query has no documented v3 translation: the folder listing runs first (a read,

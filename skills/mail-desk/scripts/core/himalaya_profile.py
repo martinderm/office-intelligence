@@ -226,10 +226,22 @@ def _quote_query_value(field: str, value: str) -> str:
     return f'"{escaped}"'
 
 
+def _format_date_bound_query(operator: str, raw_value: str) -> str:
+    """Translate ``after``/``before`` date bounds into pimdir ``date:`` range tokens."""
+    validated = _quote_query_value("date", raw_value)
+    if ".." in validated:
+        raise ProfileError(
+            SEARCH_QUERY_UNSUPPORTED_REASON,
+            "The v3 adapter refuses '..' inside after/before date bounds; the query was not sent.",
+        )
+    return f"date:{validated}.." if operator == "after" else f"date:..{validated}"
+
+
 def _translate_query(positionals: Sequence[str]) -> tuple[list[str], str | None]:
     """Translate the documented v1 query forms into v3 ``envelope search`` tokens.
 
     Supported: ``subject <q>``/``subject:<q>``, ``date <D>``/``date:D``,
+    ``after <D>``/``after:<D>``, ``before <D>``/``before:<D>``,
     ``mid|from|to|is <value>``/``<field>:<value>`` and
     ``order by date asc|desc`` (as separate tokens, as one composed token or as a
     trailing phrase of a single composed query token).  Anything else is
@@ -264,21 +276,34 @@ def _translate_query(positionals: Sequence[str]) -> tuple[list[str], str | None]
                 "The v3 adapter translates only 'order by date asc|desc'; the v1 query was not sent.",
             )
         field, separator, value = token.partition(":")
-        if separator and field.strip().lower() in _SEARCH_FIELDS:
-            field = field.strip().lower()
-            search.append(f"{field}:{_quote_query_value(field, value)}")
-            index += 1
-            continue
-        if " " in token:
-            head, _, tail = token.partition(" ")
-            if head.strip().lower() in _SEARCH_FIELDS and tail.strip():
-                field = head.strip().lower()
-                search.append(f"{field}:{_quote_query_value(field, tail)}")
+        if separator:
+            field_name = field.strip().lower()
+            if field_name in ("after", "before"):
+                search.append(_format_date_bound_query(field_name, value))
                 index += 1
                 continue
-        if token.strip().lower() in _SEARCH_FIELDS and index + 1 < len(tokens):
-            field = token.strip().lower()
-            search.append(f"{field}:{_quote_query_value(field, tokens[index + 1])}")
+            if field_name in _SEARCH_FIELDS:
+                search.append(f"{field_name}:{_quote_query_value(field_name, value)}")
+                index += 1
+                continue
+        if " " in token:
+            head, _, tail = token.partition(" ")
+            head_name = head.strip().lower()
+            if head_name in ("after", "before"):
+                search.append(_format_date_bound_query(head_name, tail))
+                index += 1
+                continue
+            if head_name in _SEARCH_FIELDS and tail.strip():
+                search.append(f"{head_name}:{_quote_query_value(head_name, tail)}")
+                index += 1
+                continue
+        token_name = token.strip().lower()
+        if token_name in ("after", "before") and index + 1 < len(tokens):
+            search.append(_format_date_bound_query(token_name, tokens[index + 1]))
+            index += 2
+            continue
+        if token_name in _SEARCH_FIELDS and index + 1 < len(tokens):
+            search.append(f"{token_name}:{_quote_query_value(token_name, tokens[index + 1])}")
             index += 2
             continue
         raise ProfileError(
