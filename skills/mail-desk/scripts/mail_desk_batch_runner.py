@@ -267,6 +267,69 @@ def get_oldest_envelope_ids(folder: str, count: int, account: str | None = None)
     return [str(e["id"]) for e in envs]
 
 
+def get_newest_envelopes(folder: str, count: int, account: str | None = None) -> list[dict[str, Any]]:
+    """Fetch the newest envelopes from a folder directly (top-down, newest-first)."""
+    last_error: Exception | None = None
+    clean_listing = False
+    try:
+        args = ["-o", "json", "envelope", "list", "-f", folder, "-s", str(count)]
+        out = run_himalaya(
+            args,
+            account=account,
+            timeout=90,
+            max_retries=2,
+            purpose="list",
+        )
+        if profile_of(out) == PROFILE_V3:
+            envs = _decode_envelope_pages(out, args, account, 90, max_pages=1)
+            return _ListedEnvelopes(envs[:count], profile=PROFILE_V3)
+        if "[" in out:
+            out = out[out.find("["):]
+        envs = json.loads(out)
+        if isinstance(envs, list):
+            clean_listing = True
+            return envs[:count]
+    except HimalayaInvocationError as exc:
+        if exc.reason_code in (TRANSPORT_BLOCKED_REASON, "himalaya_partial_listing_error"):
+            raise
+        last_error = exc
+    except Exception as exc:
+        last_error = exc
+
+    if count > 200:
+        for test_size in [str(min(count, 200)), "100"]:
+            try:
+                args = ["-o", "json", "envelope", "list", "-f", folder, "-s", test_size]
+                out = run_himalaya(args, account=account, timeout=180, max_retries=2, purpose="list")
+                if profile_of(out) == PROFILE_V3:
+                    envs = _decode_envelope_pages(out, args, account, 180, max_pages=1)
+                    return _ListedEnvelopes(envs[:count], profile=PROFILE_V3)
+                if "[" in out:
+                    out = out[out.find("["):]
+                envs = json.loads(out)
+                if isinstance(envs, list):
+                    clean_listing = True
+                    return envs[:count]
+            except HimalayaInvocationError as exc:
+                if exc.reason_code in (TRANSPORT_BLOCKED_REASON, "himalaya_partial_listing_error"):
+                    raise
+                last_error = exc
+                continue
+            except Exception as exc:
+                last_error = exc
+                continue
+
+    if not clean_listing and last_error is not None:
+        if isinstance(last_error, HimalayaInvocationError):
+            raise last_error
+        raise HimalayaInvocationError(
+            "himalaya_listing_failed",
+            f"Failed to list envelopes in {folder}: {last_error}",
+            {"folder": folder},
+        )
+    return []
+
+
 def _envelope_date_key(envelope: dict[str, Any]) -> tuple[float, int]:
     """Return a timezone-normalized timestamp and deterministic ID tie-breaker.
 
@@ -727,13 +790,16 @@ def _scan_unprocessed_emails(
     for f_size in fetch_sizes:
         if tracker:
             tracker.step(f"listing_envelopes (fetch_count={f_size})")
-        candidate_envs = get_oldest_envelopes(folder, f_size, account=account)
+        if order == "newest":
+            candidate_envs = get_newest_envelopes(folder, f_size, account=account)
+        else:
+            candidate_envs = get_oldest_envelopes(folder, f_size, account=account)
         if not candidate_envs:
             return [], 0, 0
 
         is_v3_listing = _listing_profile(candidate_envs) == PROFILE_V3
 
-        if order != "oldest":
+        if order not in ("oldest", "newest"):
             candidate_envs.reverse()
 
         for env in candidate_envs:

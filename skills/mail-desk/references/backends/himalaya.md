@@ -82,11 +82,17 @@ Use this adapter only for workspaces that access mail through a mailbox-specific
   `exit_code: 3`.
   Das v1-Profil parst stdout nicht und behält die unveränderte Meldung
   `Himalaya failed: <stderr>` mit leeren `details`.
-- **Bounded Oldest-First Listing (v3):** `get_oldest_envelopes()` decodiert den
+- **Bounded Oldest-First & Direct Newest-First Listing (v3):** `get_oldest_envelopes()` decodiert den
   primären v3-`oldest-first`-Aufruf mit `max_pages=1` (ignoriert `nextPage`),
   gibt eine saubere leere v3-Antwort direkt als `[]` ohne Fallback-Schleife
   zurück und propagiert `himalaya_partial_listing_error` sowie anhaltende
   Listing-Fehler fail-closed als `HimalayaInvocationError` (kein stilles `[]`).
+  `get_newest_envelopes()` ruft direkt top-down `envelope list -f <folder> -s <count>`
+  ohne Umkehrung auf (v3 mit `max_pages=1` als `_ListedEnvelopes(..., profile=PROFILE_V3)`
+  für aktiven Inline-`skip_known`, v1 als JSON-Liste `[:count]`, bei `count > 200`
+  mit beschränktem Fallback `[min(count, 200), 100]` und fail-closed Propagation
+  von `TRANSPORT_BLOCKED_REASON` / `himalaya_partial_listing_error`). `_scan_unprocessed_emails()`
+  nutzt bei `order="newest"` direkt `get_newest_envelopes()` ohne `.reverse()`.
 - **Transient-Text (v3):** Trifft der so gewonnene v3-Fehlertext eines der
   bestehenden Transient-Token (z. B. `connection reset`, `timed out`), greift für
   Nicht-Payload-Kommandos der unveränderte Transient-Retry mit unverändertem
@@ -153,13 +159,15 @@ passes the same config file under its native spelling (see the profile-specific
 `HIMALAYA_CONFIG` stays the only config override.
 
 The logical search forms are translated, not invented: `subject <q>` becomes
-`subject:<q>`, `date <D>` becomes `date:D`, `mid|from|to|is <value>` becomes
+`subject:<q>`, `date <D>` becomes `date:D`, `after <D>`/`after:<D>` becomes
+`date:<D>..`, `before <D>`/`before:<D>` becomes `date:..<D>`, `mid|from|to|is <value>` becomes
 `<field>:<value>`, and `order by date asc|desc` (separate tokens, one token or a
 trailing phrase of a composed query) becomes `--sort oldest-first|newest-first`.
 Values follow the pimdir query language: a value with whitespace, a quote, a
 backslash or a reserved leading `~`/`/`/`{` becomes one double-quoted,
 backslash-escaped phrase (`subject:"Rechnung Q4"`, `from:"Ada Lovelace"`); the
-structured `date`/`is` values stay single tokens, and an empty value is refused.
+structured `date`/`is` values stay single tokens, and empty, whitespace, or `..`
+range values in `after`/`before` are refused fail-closed.
 `--page <n>` becomes `-p <n>`. Any other query shape fails closed with
 `himalaya_search_query_unsupported`; nothing is silently dropped. A free-text
 query has no documented v3 translation: the folder listing runs first (a read,

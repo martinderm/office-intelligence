@@ -1,5 +1,17 @@
 # Mail-Desk — Subsystem System Map
 
+**Issue #162 (`--order newest` Top-Down-Paging & v3 `after`/`before`-Queries):**
+`scripts/mail_desk_batch_runner.py` ergänzt `get_newest_envelopes()` für direktes
+Top-Down-Paging (`envelope list -f <folder> -s <count>`, v3 mit `max_pages=1` als
+`_ListedEnvelopes(..., profile=PROFILE_V3)`, v1 als JSON-Liste ohne `.reverse()`,
+fail-closed bei `TRANSPORT_BLOCKED_REASON` und `himalaya_partial_listing_error` sowie
+beschränktem Fallback bei `count > 200`); `_scan_unprocessed_emails()` ruft bei
+`order="newest"` direkt `get_newest_envelopes()` ohne `.reverse()` auf (`order="oldest"`
+bleibt auf `get_oldest_envelopes()`). `scripts/core/himalaya_profile.py::_translate_query()`
+übersetzt `after <D>`/`after:<D>` nach `date:<D>..` sowie `before <D>`/`before:<D>` nach
+`date:..<D>` und weist leere, Whitespace-haltige oder `..`-Werte fail-closed mit
+`himalaya_search_query_unsupported` ab.
+
 **Issue #149 (Progressive-Disclosure-Modularisierung):** `SKILL.md` ist als kompakter
 Router gegliedert und lagert Detailverträge verlustfrei in vier neue Referenzen
 (`references/drafts-and-attachments.md`, `references/injection-barrier.md`,
