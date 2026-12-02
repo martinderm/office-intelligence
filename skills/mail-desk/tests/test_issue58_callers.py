@@ -45,7 +45,7 @@ class CallerApprovalTests(unittest.TestCase):
             self.assertTrue((data / "action-log.jsonl").is_file())
         self.assertTrue(result["ok"])
         self.assertEqual("reviewed", result["execute_summary"]["contract_gate"]["state"])
-        self.assertEqual(["copy", "delete"], [call.args[0][1] for call in mail.call_args_list])
+        self.assertEqual(["read", "copy", "delete"], [call.args[0][1] for call in mail.call_args_list])
         verify.assert_called_once()
 
     def test_pipeline_only_returns_pending_draft_without_mutating_dependencies(self):

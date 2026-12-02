@@ -166,6 +166,7 @@ def run_reconcile_mode(
         # manifest/decision target wins, the journal locator is the fallback.
         final_folder = str("Trash" if action_type == "delete" else (approved_target or record.get("final_folder") or source))
         folder_verified: bool | None = None
+        source_present: bool | None = None
         final_env: str | None = None
         candidate_env_id: str | None = None
         verify_diagnostics: dict[str, Any] = {}
@@ -188,6 +189,18 @@ def run_reconcile_mode(
             verified = verify_folder(final_folder, message_id, subject=str(record.get("subject", "")), from_addr=str(record.get("from", "")), date_str=str(record.get("date", "")), account=account, candidate_env_id=candidate_env_id, diagnostics=verify_diagnostics)
             folder_verified = verified is not None
             final_env = str(verified) if verified is not None else None
+            if folder_verified and action_type == "copy_as_move" and final_folder != source:
+                source_candidate = source_env_id or None
+                source_verified = verify_folder(
+                    source,
+                    message_id,
+                    subject=str(record.get("subject", "")),
+                    from_addr=str(record.get("from", "")),
+                    date_str=str(record.get("date", "")),
+                    account=account,
+                    candidate_env_id=source_candidate,
+                )
+                source_present = source_verified is not None
         elif check_folders and action_type == "delete":
             # A generic trash locator is backend-specific; never claim a delete
             # is verified merely because the source command returned.
@@ -212,6 +225,12 @@ def run_reconcile_mode(
                 evidence_ok = False
         complete_local = in_index and in_log and (evidence_ok in {True, None})
         verifiable = folder_verified is True or (not check_folders and record.get("phase") in {"indexed", "logged", "evidenced", "complete"})
+        needs_source_cleanup = (
+            action_type == "copy_as_move"
+            and final_folder != source
+            and folder_verified is True
+            and source_present is True
+        )
         repaired: list[str] = []
 
         if apply_local and verifiable:
@@ -256,14 +275,21 @@ def run_reconcile_mode(
                     repaired.append("evidence")
                     journal.transition(mutable_record, "evidenced", final_envelope_id=final_env or record.get("final_envelope_id"), final_folder=final_folder)
             complete_local = in_index and in_log and (evidence_ok in {True, None})
-            if complete_local:
+            if complete_local and not needs_source_cleanup:
                 journal.transition(mutable_record, "complete", final_envelope_id=final_env or record.get("final_envelope_id"), final_folder=final_folder)
                 repaired_count += 1 if repaired else 0
 
-        recovery_state = "complete" if verifiable and complete_local else ("needs_local_repair" if verifiable else "needs_mailbox_review")
+        if needs_source_cleanup:
+            recovery_state = "needs_source_cleanup"
+        elif verifiable and complete_local:
+            recovery_state = "complete"
+        elif verifiable:
+            recovery_state = "needs_local_repair"
+        else:
+            recovery_state = "needs_mailbox_review"
         if recovery_state != "complete":
             needs_review = True
-        results.append({"message_id": message_id, "journal_phase": record.get("phase"), "final_folder": final_folder, "folder_verified": folder_verified, "current_envelope_id": final_env, "candidate_env_id": candidate_env_id, "verify_diagnostics": verify_diagnostics, "in_index": in_index, "in_action_log": in_log, "in_evidence": evidence_ok, "recovery_state": recovery_state, "repaired": repaired})
+        results.append({"message_id": message_id, "journal_phase": record.get("phase"), "final_folder": final_folder, "folder_verified": folder_verified, "source_present": source_present, "current_envelope_id": final_env, "candidate_env_id": candidate_env_id, "verify_diagnostics": verify_diagnostics, "in_index": in_index, "in_action_log": in_log, "in_evidence": evidence_ok, "recovery_state": recovery_state, "repaired": repaired})
 
     if apply_local:
         _follow_up_runner_progress(dd, completed=not needs_review, repaired=any(row.get("repaired") for row in results), now=now)

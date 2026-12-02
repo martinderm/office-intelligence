@@ -60,7 +60,7 @@ class StaleRecordRepairTests(unittest.TestCase):
             # First run: executes as move but times out after copy -> journal
             # carries the item as interrupted routing.
             mail = Mock()
-            verify = Mock(return_value="82")
+            verify = Mock(side_effect=lambda folder, *_a, **_kw: None if folder == "INBOX" else "82")
             execute_mode.run_execute_mode(
                 approved_execute({"items": [_item()]}),
                 data_dir=data,
@@ -127,7 +127,7 @@ class StaleRecordRepairTests(unittest.TestCase):
             data = Path(tmp) / "data" / "mail-desk"
             data.mkdir(parents=True)
             mail = Mock()
-            verify = Mock(return_value="82")
+            verify = Mock(side_effect=lambda folder, *_a, **_kw: None if folder == "INBOX" else "82")
             execute_mode.run_execute_mode(
                 approved_execute({"items": [_item()]}),
                 data_dir=data,
@@ -218,7 +218,7 @@ class RunnerProgressTrackerTests(unittest.TestCase):
                 encoding="utf-8",
             )
             mail = Mock()
-            verify = Mock(return_value="82")
+            verify = Mock(side_effect=lambda folder, *_a, **_kw: None if folder == "INBOX" else "82")
             execute_mode.run_execute_mode(
                 approved_execute({"items": [_item()]}),
                 data_dir=data,
@@ -236,7 +236,7 @@ class RunnerProgressTrackerTests(unittest.TestCase):
             data = Path(tmp) / "data" / "mail-desk"
             data.mkdir(parents=True)
             mail = Mock()
-            verify = Mock(return_value="82")
+            verify = Mock(side_effect=lambda folder, *_a, **_kw: None if folder == "INBOX" else "82")
             execute_mode.run_execute_mode(
                 approved_execute({"items": [_item()]}),
                 data_dir=data,

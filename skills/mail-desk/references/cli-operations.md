@@ -190,6 +190,16 @@ Konsument weiterbetrieben werden muss; nie für neue Aufrufer.
    Index-/Log-/Evidence-Records nach frischer Ziel-Verifikation und mutiert
    niemals die Mailbox. `--apply` in anderen Modi sowie `--approved-by` ohne
    `--apply` sind Argumentfehler.
+   **Recovery-Entscheidung (`execute` Resume vs. `reconcile --apply`):**
+   - `reconcile --apply` nur bei `needs_local_repair` (Ziel-Mail im Postfach
+     verifiziert, Quelle bei `copy_as_move` bereits entfernt, nur lokaler
+     Index/Log/Evidence-Stand unvollständig).
+   - `needs_source_cleanup` (Ziel verifiziert, aber Quelle bei `copy_as_move`
+     noch vorhanden) oder fehlgeschlagene Verifikation (`needs_mailbox_review`):
+     `reconcile --apply` schließt das Journal **nicht** ab; stattdessen
+     `execute`-Resume mit demselben freigegebenen Manifest erneut ausführen
+     (oder den Mailbox-Zustand prüfen), damit der ausstehende `source_deleted`-
+     Schritt nachgeholt wird.
 
    ```bash
    MAIL_DESK_SKILL=/path/to/installed/mail-desk   # installiertes Skill-Verzeichnis
