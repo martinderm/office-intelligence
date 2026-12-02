@@ -111,6 +111,47 @@ def _v3_read_message_id(output: object) -> str | None:
     return None
 
 
+def _verify_source_message_id_before_mutation(
+    run_mail: Callable[..., Any],
+    *,
+    normalize_id: Callable[[str], str],
+    source: str,
+    env_id: str,
+    expected_message_id: str,
+    account: str | None,
+) -> None:
+    """Fail closed before copy/move if source (folder, env_id) holds another Message-ID."""
+    if not env_id or not expected_message_id:
+        return
+    try:
+        h_out = run_mail(
+            ["message", "read", "--preview", "-H", "Message-Id", "-f", source, str(env_id)],
+            account=account,
+            timeout=10,
+            max_retries=1,
+        )
+    except Exception:
+        return
+    if not isinstance(h_out, str) or not h_out.strip():
+        return
+    raw_source_id: str | None = None
+    if profile_of(h_out) == PROFILE_V3 or h_out.lstrip().startswith("{"):
+        raw_source_id = _v3_read_message_id(h_out)
+    else:
+        for line in h_out.splitlines():
+            if line.lower().startswith("message-id:"):
+                raw_source_id = line.split(":", 1)[1].strip()
+                break
+    if not raw_source_id:
+        return
+    actual_id = normalize_id(raw_source_id)
+    if actual_id and actual_id != expected_message_id:
+        raise RuntimeError(
+            f"Source Message-Id mismatch for {source}#{env_id}: "
+            f"expected {expected_message_id}, got {actual_id} (needs_mailbox_review)."
+        )
+
+
 def run_execute_mode(
     config: dict[str, Any],
     account: str | None = None,
@@ -295,6 +336,14 @@ def _execute_with_journal(
                 if not final_env and copied_before:
                     raise RuntimeError("Previously copied target could not be verified; reconcile before retry.")
                 if not final_env:
+                    _verify_source_message_id_before_mutation(
+                        run_mail,
+                        normalize_id=normalize_id,
+                        source=source,
+                        env_id=env_id,
+                        expected_message_id=message_id,
+                        account=account,
+                    )
                     journal.transition(record, "copy_started")
                     if native_move:
                         run_mail(["message", "move", target, env_id, "-f", source], account=account, timeout=45, max_retries=2)

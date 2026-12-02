@@ -606,6 +606,10 @@ Schema und Beispiele: [`references/log-schema.md`](../../references/log-schema.m
 * **Batching:** > 200 neue Items: älteste 200 committen, Suffix ab erstem Deferred unindexiert, Schranke davor;
   nach Ledger-Konsum wird derselbe Tag erneut gescannt (kein ID-Skip).
 
+### 10.4 Day-Window Checkpoint (`sent-sync-checkpoint.json`)
+* **Rolle:** atomare, wiederaufnehmbare Tagesfenster-Sicherung unter `data/mail-desk/sent-sync-checkpoint.json` bei Teilfehlern von `sync-sent`, damit erfolgreiche ältere Tage bei einem Timeout/Fehler auf einem späteren Tag beim nächsten Lauf nicht erneut über Himalaya abgefragt werden müssen.
+* **Schema & Lebenszyklus:** `schema_version: 1` (strikt `int`, kein `bool`), `account`, `folder`, `coverage_start`, `completed_dates`, `candidates`. Wird **nur** geschrieben, wenn `failures` nicht-leer ist und `len(accepted_dates) > 0`; bei Fehlschlag am ersten Tag (`0` akzeptierte Tage) entsteht keine Datei. Beim Rerun mit passendem `(account, folder, coverage_start)` werden die gecachten Tage ohne Himalaya-Abfrage wiederverwendet (chronologische ID-Deduplizierung bleibt aktiv), nach erfolgreichem Gesamt-Commit wird die Datei entfernt (`unlink`). Korrupte, ungültige oder nicht passende Checkpoints werden verworfen und entfernt.
+
 ### 10.2 Ledger (`sent-synthesis-ledger.jsonl`)
 * **Rolle:** Konsum-Status, Dedupe-Quelle und Thread-Anker-Quelle. Append-only, Schreiber ist der Consumer.
 * **Zeile (Schema 1, strikt geprüft, sonst `ledger_invalid`):** Pflicht `schema_version`, `message_id`

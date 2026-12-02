@@ -132,7 +132,10 @@ class ExecuteV3NativeMoveTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertEqual("moved-99", result["results"][0]["new_envelope_id"])
         self.assertEqual(
-            [["message", "move", "Projects/Pilot", "7", "-f", "INBOX"]],
+            [
+                ["message", "read", "--preview", "-H", "Message-Id", "-f", "INBOX", "7"],
+                ["message", "move", "Projects/Pilot", "7", "-f", "INBOX"],
+            ],
             commands,
         )
         verify.assert_called_once()
@@ -226,7 +229,10 @@ class ExecuteV3NativeMoveTests(unittest.TestCase):
         self.assertIn("Target verification failed after move.", row["error"])
         self.assertIn("[verify attempts=", row["error"])
         self.assertEqual(
-            [["message", "move", "Projects/Pilot", "7", "-f", "INBOX"]],
+            [
+                ["message", "read", "--preview", "-H", "Message-Id", "-f", "INBOX", "7"],
+                ["message", "move", "Projects/Pilot", "7", "-f", "INBOX"],
+            ],
             commands,
         )
         record = next(iter(next(iter(journal["runs"].values()))["items"].values()))
@@ -261,7 +267,7 @@ class ExecuteV3NativeMoveTests(unittest.TestCase):
             )
 
         self.assertTrue(result["ok"])
-        self.assertEqual(["mail:copy", "verify", "mail:delete"], events)
+        self.assertEqual(["mail:read", "mail:copy", "verify", "mail:delete"], events)
 
 
 class V3StdoutErrorPropagationTests(unittest.TestCase):

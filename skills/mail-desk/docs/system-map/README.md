@@ -15,6 +15,21 @@ bleibt Default). `scripts/mail_desk_batch_runner.py::_scan_unprocessed_emails()`
 `preview`-Feld im Manifest-Item. `scripts/mail_desk_batch_cli.py` ergänzt `--order`
 (`oldest`|`newest`, Default `oldest`) und reicht es in `_build_args()` weiter.
 
+**Issue #141 (Reply-Routing-Invariante & Gmail-Äquivalenz):**
+`SKILL.md` verankert die Pflicht-Invariante, dass Mails mit `needs_reply=true` in
+`INBOX` (`review_required: true`) verbleiben, bis verifizierbare Antwort-Evidenz
+(`SENT` im selben Thread, jünger als Originalmail, an Absender/`Reply-To`, kein
+reiner Forward) vorliegt (Ziel-Label-Zuordnung getrennt von Archivierung/`INBOX`-Entfernung).
+`references/folder-rules.md`, `references/log-schema.md` und
+`references/backends/gmail.md` stellen Himalaya/IMAP (mit verpflichtendem
+`final-location-index.json` inkl. `review_required`-Boolean) und Gmail (Location-SSOT
+über `gmail_thread_id`/`gmail_message_id`, Schutzlabel `Mail-Desk/review-required`,
+Bulk-Ausschluss `-label:Mail-Desk/review-required -label:inbox-review`,
+`in:sent`-Threadprüfung, `action: "review-cleared"` / `review_required: false` +
+Verify-by-Readback vor `INBOX`-Entfernung, Paging bis zur leeren Seite statt
+`resultCountEstimate`, optionales `final-location-index.json` und
+`data/mail-desk/routing-journal.jsonl`) als gleichwertige Realisierungen auf.
+
 **Issue #162 (`--order newest` Top-Down-Paging & v3 `after`/`before`-Queries):**
 `scripts/mail_desk_batch_runner.py` ergänzt `get_newest_envelopes()` für direktes
 Top-Down-Paging (`envelope list -f <folder> -s <count>`, v3 mit `max_pages=1` als
@@ -2484,7 +2499,12 @@ wie bisher und propagiert statische `*_alias_invalid`.
   kollidierte mit dem eigenen unkonsumierten Handoff); ein scheiternder Tag schreibt dort nichts.
 - *Fenster-Transaktion:* Jedes Datumsfenster arbeitet auf Kopien der bekannten Message-/Envelope-IDs; nur ein
   erfolgreich gelesenes Fenster gibt sie frei. Ein Fehler verwirft Kandidaten **und** ID-Marken, sonst würde eine
-  später erneut gelistete Mail still übersprungen.
+  später erneut gelistete Mail still übersprungen. Bei Teilfehlern nach mindestens einem erfolgreich gelesenen
+  Tag sichert `data/mail-desk/sent-sync-checkpoint.json` (`schema_version: 1`, `account`, `folder`,
+  `coverage_start`, `completed_dates`, `candidates`) die bereits gelesenen Fenster atomar (`checkpoint_saved`,
+  `checkpoint_days` im Fehler-Result/`sync_window_failed`-Envelope), ohne `new-sent-items.json`,
+  `sent-index.jsonl` oder `covered_through` zu verändern; der Rerun überspringt gecachte Tage, korrupte/unpassende
+  Checkpoints werden verworfen und nach erfolgreichem Gesamt-Commit gelöscht.
 - *Überhang:* Mehr als 200 neue Items werden in **200er-Batches** committet (älteste zuerst): 200 übergeben und
   indexiert, Rest unindexiert; `truncated`/`deferred_count` plus Recovery. Nach Ledger-Konsum wird der
   Watermark-Tag erneut gescannt und der nächste Batch erzeugt (kein Skip, kein Verlust); offenes Pending bleibt
@@ -3370,3 +3390,10 @@ echten Header-/Flag-/Payload-Formen sind Teil der Evidenz.
 
 **Vertrag:** [`references/backends/himalaya.md`](../../references/backends/himalaya.md#version-profile-and-command-matrix-12x--3x),
 [`references/cli-operations.md`](../../references/cli-operations.md#ungesendete-entwürfe-save-draft-delete-draft-replace-draft).
+
+### Issue #111 — Source Message-ID Guard, Reconcile `source_present` & Stale `runner-progress.json`
+
+- **Pre-Mutation Source Message-ID Guard (`scripts/core/modes/execute.py`):** Vor `journal.transition(record, "copy_started")` bei `copy_as_move` (`target != source`, Standard-Copy wie nativer v3-Move) prüft `_verify_source_message_id_before_mutation` den `Message-Id`-Header von `(source, env_id)`. Bei abweichender normalisierter `Message-Id` bricht der Schritt fail-closed mit `RuntimeError` (`needs_mailbox_review`) ohne `copy`/`move`/`delete` ab; bei leerer/unlesbarer Stub-Antwort bleibt das bestehende Stub-Verhalten erhalten.
+- **Reconcile `source_present` & `needs_source_cleanup` (`scripts/core/modes/reconcile.py`):** Für `copy_as_move` (`target != source`, `check_folders=True`, `folder_verified=True`) prüft `run_reconcile_mode` via `verify_folder(source, ...)` das Feld `source_present: bool | None` (`None` bei `check_folders=False` oder nicht-cross-folder). Ist `folder_verified=True` und `source_present=True`, lautet `recovery_state="needs_source_cleanup"` (mit `needs_review=True`) und das Journal wird auch unter `apply_local_repairs=True` nicht nach `"complete"` überführt.
+- **Stale `runner-progress.json` (`scripts/core/progress.py`):** `_stale_running_state` erkennt neben toten `pid`s auch Legacy-`running`-Records ohne gültige `pid`, sobald ein neuer `BatchProgressTracker` mit anderer `run_id` startet (`settle_stale_runner_progress(..., superseding_run_id=...)`), und setzt sie auf `"aborted"`; reine Lesezugriffe ohne `superseding_run_id` belassen Legacy-Einträge ohne `pid` unverändert.
+- **Vertrag & Tests:** [`references/cli-operations.md`](../../references/cli-operations.md) dokumentiert `needs_source_cleanup` sowie die Abgrenzung `execute`-Resume vs. `reconcile --apply`; `tests/test_issue111_source_guard_reconcile.py`.

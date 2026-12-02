@@ -948,8 +948,82 @@ def _sent_index_has_entries(data_dir: Path) -> bool:
 
 
 SYNC_STATE_FILENAME = "sent-sync-state.json"
+SYNC_CHECKPOINT_FILENAME = "sent-sync-checkpoint.json"
 LEGACY_INITIAL_FILENAME = "sent-sync-initial-start.json"
 INITIAL_START_FILENAME = SYNC_STATE_FILENAME  # legacy alias for callers/tests
+
+
+def _unlink_sync_checkpoint(data_dir: Path) -> None:
+    """Remove the day-window checkpoint file if present."""
+    try:
+        (data_dir / SYNC_CHECKPOINT_FILENAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _load_sync_checkpoint(
+    data_dir: Path,
+    *,
+    account: str | None,
+    folder: str,
+    coverage_start: str | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Load and validate a resumable day-window checkpoint, or discard it if invalid/mismatched."""
+    cp_path = data_dir / SYNC_CHECKPOINT_FILENAME
+    if not cp_path.exists():
+        return {}
+    try:
+        raw = cp_path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        _unlink_sync_checkpoint(data_dir)
+        return {}
+
+    if (
+        not isinstance(data, dict)
+        or type(data.get("schema_version")) is not int
+        or data.get("schema_version") != 1
+        or not coverage_start
+        or data.get("account") != account
+        or data.get("folder") != folder
+        or data.get("coverage_start") != coverage_start
+        or not isinstance(data.get("completed_dates"), list)
+        or not isinstance(data.get("candidates"), list)
+        or not all(isinstance(d, str) for d in data["completed_dates"])
+        or not all(isinstance(c, dict) and isinstance(c.get("entry"), dict) for c in data["candidates"])
+    ):
+        _unlink_sync_checkpoint(data_dir)
+        return {}
+
+    by_date: dict[str, list[dict[str, Any]]] = {d: [] for d in data["completed_dates"]}
+    for cand in data["candidates"]:
+        wdate = cand.get("window_date")
+        if isinstance(wdate, str) and wdate in by_date:
+            by_date[wdate].append(cand)
+    return by_date
+
+
+def _save_sync_checkpoint(
+    data_dir: Path,
+    *,
+    account: str | None,
+    folder: str,
+    coverage_start: str | None,
+    completed_dates: list[str],
+    candidates: list[dict[str, Any]],
+) -> None:
+    """Atomically persist completed day-window candidates for resumable retry."""
+    atomic_write_json(
+        data_dir / SYNC_CHECKPOINT_FILENAME,
+        {
+            "schema_version": 1,
+            "account": account,
+            "folder": folder,
+            "coverage_start": coverage_start,
+            "completed_dates": list(completed_dates),
+            "candidates": list(candidates),
+        },
+    )
 
 
 def _iso_day(value: Any, field: str) -> str | None:
@@ -1389,25 +1463,46 @@ def _sync_sent_items_impl(
     candidates: list[dict[str, Any]] = []
     failures: list[tuple[str, Exception]] = []
     known_mids, known_eids = _known_index_ids(dd)
+    checkpoint_by_date = _load_sync_checkpoint(
+        dd,
+        account=account,
+        folder=folder,
+        coverage_start=coverage.get("coverage_start"),
+    )
     accepted_dates: list[str] = []
     budget = count if count is not None and count > 0 else None
     for date_str in query_dates:
         # Transactional per window: a failing date must not leak the IDs it already
         # marked as known into later windows (that would silently skip those mails).
         attempt_mids, attempt_eids = set(known_mids), set(known_eids)
-        try:
-            date_candidates, date_stats = _collect_date_candidates(
-                date_str, folder=folder, account=account, known_mids=attempt_mids, known_eids=attempt_eids,
-                max_pages=max_pages,
-            )
-        except SentHandoffError:
-            raise  # explicit fail-closed window refusal keeps its reason code
-        except Exception as error:
-            # Issue #103/F6: a transport block ends the run here; it is not one more
-            # retryable per-date failure (no further CLI start could succeed anyway).
-            raise_if_transport_blocked(error)
-            failures.append((date_str, error))
-            continue
+        if date_str in checkpoint_by_date:
+            date_candidates = []
+            for cand in checkpoint_by_date[date_str]:
+                entry = cand["entry"]
+                entry_mid = norm_id(entry.get("message_id", ""))
+                eid = str(entry.get("sent_envelope_id") or "")
+                if (entry_mid and entry_mid in attempt_mids) or (eid and eid in attempt_eids):
+                    continue
+                date_candidates.append(cand)
+                if entry_mid:
+                    attempt_mids.add(entry_mid)
+                if eid:
+                    attempt_eids.add(eid)
+            date_stats: dict[str, Any] = {"envelopes_examined": 0, "truncated": False}
+        else:
+            try:
+                date_candidates, date_stats = _collect_date_candidates(
+                    date_str, folder=folder, account=account, known_mids=attempt_mids, known_eids=attempt_eids,
+                    max_pages=max_pages,
+                )
+            except SentHandoffError:
+                raise  # explicit fail-closed window refusal keeps its reason code
+            except Exception as error:
+                # Issue #103/F6: a transport block ends the run here; it is not one more
+                # retryable per-date failure (no further CLI start could succeed anyway).
+                raise_if_transport_blocked(error)
+                failures.append((date_str, error))
+                continue
         if budget is not None and date_candidates and len(candidates) + len(date_candidates) > budget:
             # Item budget reached at a day boundary: never read past it, never
             # advance coverage over it.  The blocked day keeps a concrete recovery.
@@ -1438,6 +1533,18 @@ def _sync_sent_items_impl(
         # Fail-closed before any write: committing newer successful days would move
         # the watermark past the failed older days and a default retry would never
         # see them again.  Nothing is handed off or indexed.
+        checkpoint_saved = False
+        checkpoint_days = len(accepted_dates)
+        if checkpoint_days > 0:
+            _save_sync_checkpoint(
+                dd,
+                account=account,
+                folder=folder,
+                coverage_start=coverage.get("coverage_start"),
+                completed_dates=accepted_dates,
+                candidates=candidates,
+            )
+            checkpoint_saved = True
         failed_dates = ", ".join(date_str for date_str, _ in failures)
         failed_list = ", ".join(f"'{date_str}'" for date_str, _ in failures)
         first_error = failures[0][1]
@@ -1461,11 +1568,14 @@ def _sync_sent_items_impl(
                 **coverage,
                 "truncated_days": truncated_days,
                 "follow_up_hint": follow_up_hint,
+                "checkpoint_saved": checkpoint_saved,
+                "checkpoint_days": checkpoint_days,
             },
             [date_str for date_str, _ in failures],
         )
 
     committed = _commit_sent_candidates(dd, candidates, account=account)
+    _unlink_sync_checkpoint(dd)
     new_items = committed["new_items"]
     handoff = committed["handoff"]
     deferred_days = committed.get("deferred_days") or []

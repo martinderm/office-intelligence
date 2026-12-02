@@ -109,9 +109,10 @@ class RecoveryJournalTests(unittest.TestCase):
             self.assertTrue(first["recovery_required"])
             self.assertEqual(1, sum(1 for call in mail.call_args_list if "copy" in call.args[0]))
 
-            report = reconcile.run_reconcile_mode({"check_folders": True}, data_dir=data, dependencies={"verify_in_target_folder": Mock(return_value="99")})
+            verify_after_copy = Mock(side_effect=lambda folder, *_a, **_kw: "99" if folder == "Projekte/Test" else "7")
+            report = reconcile.run_reconcile_mode({"check_folders": True}, data_dir=data, dependencies={"verify_in_target_folder": verify_after_copy})
             self.assertTrue(report["read_only"])
-            self.assertEqual("needs_local_repair", report["results"][0]["recovery_state"])
+            self.assertEqual("needs_source_cleanup", report["results"][0]["recovery_state"])
 
             second = execute.run_execute_mode(approved_execute({"items": [item()]}), data_dir=data, dependencies=self._deps(mail, Mock(return_value="99")))
             self.assertTrue(second["ok"])
@@ -128,7 +129,7 @@ class RecoveryJournalTests(unittest.TestCase):
             data.mkdir(parents=True)
             mail = Mock()
             execute.run_execute_mode(approved_execute({"items": [item(evidence=True)]}), data_dir=data, dependencies=self._deps(mail, Mock(return_value="99"), fault))
-            verify = Mock(return_value="99")
+            verify = Mock(side_effect=lambda folder, *_a, **_kw: "99" if folder == "Projekte/Test" else None)
             config = {"check_folders": True, "apply_local_repairs": True, "approval": {"state": "approved"}}
             first = reconcile.run_reconcile_mode(config, data_dir=data, dependencies={"verify_in_target_folder": verify})
             self.assertTrue(first["ok"])
@@ -156,8 +157,10 @@ class RecoveryJournalTests(unittest.TestCase):
 
                 result = execute.run_execute_mode(approved_execute({"items": [item()]}), data_dir=data, dependencies=self._deps(mail, Mock(return_value="99"), fault))
                 self.assertEqual("aborted", result["status"])
-                report = reconcile.run_reconcile_mode({"check_folders": True}, data_dir=data, dependencies={"verify_in_target_folder": Mock(return_value="99")})
-                self.assertIn(report["results"][0]["recovery_state"], {"complete", "needs_local_repair"})
+                verify_rec = Mock(side_effect=lambda folder, *_a, **_kw: "99" if folder == "Projekte/Test" else ("7" if phase == "after_verify" else None))
+                report = reconcile.run_reconcile_mode({"check_folders": True}, data_dir=data, dependencies={"verify_in_target_folder": verify_rec})
+                expected_states = {"needs_source_cleanup"} if phase == "after_verify" else {"complete", "needs_local_repair"}
+                self.assertIn(report["results"][0]["recovery_state"], expected_states)
                 self.assertEqual(1, sum(1 for call in mail.call_args_list if "copy" in call.args[0]))
 
     def test_resume_after_each_milestone_fault_never_repeats_side_effects(self):

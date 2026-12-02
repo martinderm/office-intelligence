@@ -271,6 +271,8 @@ def run_sync_sent_mode(
         partial["date_windows_synced"] = int(error.result.get("date_windows_synced", 0) or 0)
         partial["envelopes_examined"] = int(error.result.get("envelopes_examined", 0) or 0)
         partial["total_envelopes_examined"] = partial["envelopes_examined"]
+        partial["checkpoint_saved"] = bool(error.result.get("checkpoint_saved", False))
+        partial["checkpoint_days"] = int(error.result.get("checkpoint_days", 0) or 0)
         return partial
     except SentHandoffPublishError as error:
         # The atomic replace may already have published the new handoff before a
