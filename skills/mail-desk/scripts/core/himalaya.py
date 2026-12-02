@@ -11,6 +11,7 @@ import email
 import email.header
 import email.policy
 import email.utils
+from html.parser import HTMLParser
 import json
 import math
 import os
@@ -3526,6 +3527,48 @@ def _v3_headers_typed(headers: object) -> bool:
     return True
 
 
+class _V3HtmlTextExtractor(HTMLParser):
+    """Extract readable plain text from HTML email bodies, skipping style/script."""
+
+    _BLOCK_TAGS = frozenset({"br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self._parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if lower in ("script", "style"):
+            self._skip_depth += 1
+        elif lower in self._BLOCK_TAGS and self._skip_depth == 0:
+            self._parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        lower = tag.lower()
+        if lower in ("script", "style") and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif lower in self._BLOCK_TAGS and self._skip_depth == 0:
+            self._parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and data:
+            self._parts.append(data)
+
+    def get_text(self) -> str:
+        raw = "".join(self._parts).replace("\xa0", " ")
+        lines = [" ".join(line.split()) for line in raw.splitlines()]
+        return "\n".join(line for line in lines if line)
+
+
+def _html_to_text(raw_html: str) -> str:
+    """Convert an HTML fragment into normalized plain-text lines."""
+    parser = _V3HtmlTextExtractor()
+    parser.feed(raw_html)
+    parser.close()
+    return parser.get_text()
+
+
 def _details_from_v3_view(
     env_id: str | int,
     folder: str,
@@ -3562,6 +3605,10 @@ def _details_from_v3_view(
     norm_mid = normalize_message_id(raw_mid) if raw_mid else ""
     text = payload.get("text")
     body_text = text if isinstance(text, str) else ""
+    if not body_text.strip():
+        html_body = payload.get("html")
+        if isinstance(html_body, str) and html_body.strip():
+            body_text = _html_to_text(html_body)
     body_lines = body_text.splitlines()
     subject = payload.get("subject") if isinstance(payload.get("subject"), str) else ""
     date = payload.get("date") if isinstance(payload.get("date"), str) else ""

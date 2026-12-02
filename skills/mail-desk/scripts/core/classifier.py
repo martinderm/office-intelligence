@@ -330,6 +330,8 @@ def classify_email_two_pass(
             final_index=final_index,
             account=account,
         )
+        # Keep the initial bounded preview in the manifest so escalated full-body text never leaks into batch-manifest.json.
+        full_item["preview"] = preview_item.get("preview", "")
         full_item["decision"]["read_escalation"] = {
             "level": "full_body",
             "triggers": triggers,
@@ -869,6 +871,7 @@ def classify_email(
         "action": action,
         "decision": decision,
         "notes": notes or f"Klassifikation: {subject}",
+        "preview": preview[:600],
         "evidence": evidence_spec,
         "synthesis_targets": synthesis_targets,
         "attachments": bound_attachments,
@@ -990,6 +993,18 @@ def draft_manifest(
     ws = workspace_root or Path.cwd()
     projects, topics = load_catalogs(ws)
     dd = ws / "data" / "mail-desk"
+
+    seen_mids: set[str] = set()
+    deduped_emails: list[dict[str, Any]] = []
+    for email in emails:
+        raw_mid = email.get("message_id") or email.get("raw_message_id") or ""
+        norm_mid = normalize_message_id(str(raw_mid)) if raw_mid else ""
+        if norm_mid:
+            if norm_mid in seen_mids:
+                continue
+            seen_mids.add(norm_mid)
+        deduped_emails.append(email)
+    emails = deduped_emails
 
     if final_index is None:
         try:

@@ -478,7 +478,8 @@ class Mde2EffectiveSourceTests(unittest.TestCase):
         self.assertEqual(_PROMPT_CONTENT, captured["untrusted"])
         self.assertNotIn(self._FULL_BODY, persisted)
         self.assertNotIn("prompt_content", persisted)
-        self.assertNotIn('"preview"', persisted)
+        # Issue #161: manifest carries bounded initial preview only, never escalated full-body text.
+        self.assertIn('"preview": "kurz"', persisted)
 
 
 class Mde2SourcePairingTests(unittest.TestCase):

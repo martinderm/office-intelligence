@@ -1,5 +1,20 @@
 # Mail-Desk — Subsystem System Map
 
+**Issue #161 Lane 1a (`full_inventory`-Reduktion, Message-ID-Dedupe, Preview, `--order`):**
+`scripts/core/modes/draft.py::_bind_full_read_export()` überspringt bei `full_body=True`
+die zweite `full_inventory`-Export-Ausführung (`inspect_attachments=False`) und übernimmt
+verifizierte `attachments`/`attachment_status`/`attachment_error` aus `fallback_envelope`,
+sobald `source_context` bereits ein gebundenes `raw_eml` aus `scan_inventory` hält und
+`attachment_status in ("available", "none")` vorliegt (`allow_scan_source_full_text=False`
+bleibt Default). `scripts/mail_desk_batch_runner.py::_scan_unprocessed_emails()` und
+`scripts/core/classifier.py::draft_manifest()` deduplizieren per normalisierter `message_id`
+(Ersteintrag bleibt, leere `message_id` bleiben uncollapsed).
+`scripts/core/himalaya.py::_details_from_v3_view()` extrahiert bei leerem/Whitespace-`text`
+über `_V3HtmlTextExtractor` (`html.parser`) einen bereinigten `preview`-Text aus `html`;
+`scripts/core/classifier.py::classify_email()` liefert ein auf 600 Zeichen begrenztes
+`preview`-Feld im Manifest-Item. `scripts/mail_desk_batch_cli.py` ergänzt `--order`
+(`oldest`|`newest`, Default `oldest`) und reicht es in `_build_args()` weiter.
+
 **Issue #141 (Reply-Routing-Invariante & Gmail-Äquivalenz):**
 `SKILL.md` verankert die Pflicht-Invariante, dass Mails mit `needs_reply=true` in
 `INBOX` (`review_required: true`) verbleiben, bis verifizierbare Antwort-Evidenz
