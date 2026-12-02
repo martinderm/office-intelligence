@@ -162,6 +162,21 @@ def _bind_full_read_export(
         folder_value = args[1] if len(args) > 1 else kwargs.get("folder", "INBOX")
         folder = str(folder_value or "INBOX")
         account = args[2] if len(args) > 2 else kwargs.get("account", default_account)
+        fallback_envelope = kwargs.get("fallback_envelope")
+        if (
+            isinstance(fallback_envelope, Mapping)
+            and fallback_envelope.get("attachment_status") in ("available", "none")
+            and _lookup_full_text_source(context, envelope_id, folder, account, fallback_envelope) is not None
+        ):
+            call_kwargs = dict(kwargs)
+            call_kwargs["inspect_attachments"] = False
+            details = reader(*args, **call_kwargs)
+            if isinstance(details, dict) and details.get("error") is None:
+                details["attachments"] = list(fallback_envelope.get("attachments") or [])
+                details["attachment_status"] = fallback_envelope["attachment_status"]
+                details["attachment_error"] = fallback_envelope.get("attachment_error")
+            return details
+
         captured: list[bytes] = []
 
         def capture(payload: bytes) -> None:

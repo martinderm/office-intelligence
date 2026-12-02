@@ -623,6 +623,7 @@ def _scan_unprocessed_emails(
     known_count = 0
     skipped_known = 0
     inspected_eids: set[str] = set()
+    seen_mids: set[str] = set()
 
     # Issue #103 P1: bind one reader for both scan loops.  The draft passes
     # ``True`` by default; every other caller keeps the unchanged export + read
@@ -724,9 +725,12 @@ def _scan_unprocessed_emails(
                 if is_v3_listing
                 else thread_map_hit(thread_map, env)
             ) if skip_known else None
-            if skip_entry is not None and skip_entry.message_id in known_items:
-                known_count += 1
-                skipped_known += 1
+            if skip_entry is not None and (
+                skip_entry.message_id in known_items or skip_entry.message_id in seen_mids
+            ):
+                if skip_entry.message_id in known_items:
+                    known_count += 1
+                    skipped_known += 1
                 # OUT-P1: the public wrapper emits one aggregated summary per
                 # scan; never write one progress step per skipped envelope.
                 continue
@@ -753,6 +757,7 @@ def _scan_unprocessed_emails(
             else:
                 email_res = read_details(eid, folder, account, preview_lines, fallback_envelope=env, purpose="scan_preview")
             mid = email_res.get("message_id")
+            norm_mid = normalize_message_id(str(mid)) if mid else ""
             is_known = bool(mid and mid in known_items)
 
             if is_known:
@@ -770,6 +775,12 @@ def _scan_unprocessed_emails(
                     skipped_known += 1
                     continue
             else:
+                if norm_mid:
+                    if norm_mid in seen_mids:
+                        if source_context is not None:
+                            source_context.discard(eid, folder, account)
+                        continue
+                    seen_mids.add(norm_mid)
                 email_res["is_known"] = False
                 email_res["known_location"] = None
                 if signature_hint:
@@ -816,9 +827,12 @@ def _scan_unprocessed_emails(
                 if is_v3_listing
                 else thread_map_hit(thread_map, env)
             ) if skip_known else None
-            if skip_entry is not None and skip_entry.message_id in known_items:
-                known_count += 1
-                skipped_known += 1
+            if skip_entry is not None and (
+                skip_entry.message_id in known_items or skip_entry.message_id in seen_mids
+            ):
+                if skip_entry.message_id in known_items:
+                    known_count += 1
+                    skipped_known += 1
                 # OUT-P1: the public wrapper emits one aggregated summary per
                 # scan; never write one progress step per skipped envelope.
                 continue
@@ -845,6 +859,7 @@ def _scan_unprocessed_emails(
             else:
                 email_res = read_details(eid, folder, account, preview_lines, fallback_envelope=env, purpose="scan_preview")
             mid = email_res.get("message_id")
+            norm_mid = normalize_message_id(str(mid)) if mid else ""
             is_known = bool(mid and mid in known_items)
 
             if is_known:
@@ -862,6 +877,12 @@ def _scan_unprocessed_emails(
                     skipped_known += 1
                     continue
             else:
+                if norm_mid:
+                    if norm_mid in seen_mids:
+                        if source_context is not None:
+                            source_context.discard(eid, folder, account)
+                        continue
+                    seen_mids.add(norm_mid)
                 email_res["is_known"] = False
                 email_res["known_location"] = None
                 if signature_hint:

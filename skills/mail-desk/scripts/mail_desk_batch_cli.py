@@ -155,8 +155,9 @@ def _build_args(args: argparse.Namespace, workspace: Path) -> list[str]:
     runner = "mail_desk_batch_runner.py"
     data_dir = _absolute(args.data_dir, workspace)
     if args.mode == "draft":
+        order = getattr(args, "order", "oldest") or "oldest"
         argv = [
-            runner, "--draft", str(args.count), "--order", "oldest",
+            runner, "--draft", str(args.count), "--order", order,
             "--folder", "INBOX", "--skip-known", "--data-dir", data_dir,
         ]
     elif args.mode == "execute":
@@ -281,6 +282,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mode", choices=("draft", "execute", "reconcile", "sync-sent"))
     parser.add_argument("--count", "-c", type=_positive_int, default=None, help="draft candidates (default 10) or recent Sent Items (default 150)")
+    parser.add_argument("--order", choices=("oldest", "newest"), default="oldest", help="draft scan order (default: oldest)")
     parser.add_argument(
         "--since", type=_iso_date, default=None,
         help="verified conservative start (YYYY-MM-DD) for sync-sent recovery; requires --account",

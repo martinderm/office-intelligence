@@ -524,13 +524,14 @@ class PreviewFirstSourceReuseTests(HermeticProcessTestCase):
             result, calls, snapshot, context, evaluation = self._draft(
                 temporary, scan_profile="known_heavy"
             )
+        # Issue #161: bound scan_inventory source + verified attachment_status skips redundant full_inventory export.
         self.assertEqual(
-            ["thread", "list", "read", "export", "export", "read"], calls
+            ["thread", "list", "read", "export", "read"], calls
         )
         self.assertEqual(1, snapshot["starts_by_purpose"]["scan_inventory"])
         self.assertEqual(0, snapshot["starts_by_purpose"]["evaluation_raw"])
         self.assertEqual(1, snapshot["starts_by_purpose"]["full_read"])
-        self.assertEqual(1, snapshot["starts_by_purpose"]["full_inventory"])
+        self.assertEqual(0, snapshot["starts_by_purpose"]["full_inventory"])
         self.assertEqual("available", result["draft"]["items"][0]["attachment_status"])
         self.assertEqual(_attachment_eml(), evaluation["raw_eml"])
         self.assertIsNotNone(context)

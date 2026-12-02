@@ -648,9 +648,10 @@ class DraftFullTextReuseTests(HermeticProcessTestCase):
                 evaluation_triggers=True,
                 evaluation_sink=sink,
             )
-        self.assertEqual(["thread", "list", "export", "read", "export", "read"], calls)
+        # Issue #161: bound scan_inventory source + verified attachment_status skips redundant full_inventory export.
+        self.assertEqual(["thread", "list", "export", "read", "read"], calls)
         self.assertEqual(1, snapshot["starts_by_purpose"]["full_read"])
-        self.assertEqual(1, snapshot["starts_by_purpose"]["full_inventory"])
+        self.assertEqual(0, snapshot["starts_by_purpose"]["full_inventory"])
         self.assertEqual(0, snapshot["starts_by_purpose"]["evaluation_raw"])
         self.assertEqual(eml, sink["raw_eml"])
 
@@ -779,9 +780,10 @@ class DraftFullTextReuseTests(HermeticProcessTestCase):
                 evaluation_triggers=True,
                 evaluation_sink=sink,
             )
-        self.assertEqual(["thread", "list", "export", "read", "export", "read"], calls)
+        # Issue #161: bound scan_inventory source + verified attachment_status skips redundant full_inventory export.
+        self.assertEqual(["thread", "list", "export", "read", "read"], calls)
         self.assertEqual(1, snapshot["starts_by_purpose"]["scan_inventory"])
-        self.assertEqual(1, snapshot["starts_by_purpose"]["full_inventory"])
+        self.assertEqual(0, snapshot["starts_by_purpose"]["full_inventory"])
         self.assertEqual(1, snapshot["starts_by_purpose"]["full_read"])
         self.assertEqual(0, snapshot["starts_by_purpose"]["evaluation_raw"])
         self.assertEqual(1, sink["held_count"])
@@ -800,9 +802,10 @@ class DraftFullTextReuseTests(HermeticProcessTestCase):
                 evaluation_sink=sink,
             )
         self.assertEqual("completed", result["status"])
-        self.assertEqual(["thread", "list", "export", "read", "export", "read"], calls)
+        # Issue #161: bound scan_inventory source + verified attachment_status skips redundant full_inventory export.
+        self.assertEqual(["thread", "list", "export", "read", "read"], calls)
         self.assertEqual(1, snapshot["starts_by_purpose"]["full_read"])
-        self.assertEqual(1, snapshot["starts_by_purpose"]["full_inventory"])
+        self.assertEqual(0, snapshot["starts_by_purpose"]["full_inventory"])
         self.assertEqual(0, snapshot["starts_by_purpose"]["evaluation_raw"])
         self.assertEqual("Erste Zeile.\nZweite Zeile.", result["draft"]["items"][0]["preview"])
         self.assertEqual(eml, sink["raw_eml"])
@@ -865,11 +868,17 @@ class DraftFullTextReuseTests(HermeticProcessTestCase):
             with self.subTest(case=name):
                 with tempfile.TemporaryDirectory() as temporary:
                     _result, calls, snapshot, _context = self._run(temporary, eml=eml)
-                self.assertEqual(
-                    ["thread", "list", "export", "read", "export", "read"], calls
+                # Issue #161: bound scan_inventory source + verified attachment_status skips redundant full_inventory;
+                # invalid base64 has attachment_inventory_unavailable at scan time and keeps full_inventory.
+                expected_calls = (
+                    ["thread", "list", "export", "read", "export", "read"]
+                    if name == "base64"
+                    else ["thread", "list", "export", "read", "read"]
                 )
+                expected_full_inv = 1 if name == "base64" else 0
+                self.assertEqual(expected_calls, calls)
                 self.assertEqual(1, snapshot["starts_by_purpose"]["full_read"])
-                self.assertEqual(1, snapshot["starts_by_purpose"]["full_inventory"])
+                self.assertEqual(expected_full_inv, snapshot["starts_by_purpose"]["full_inventory"])
 
     def test_transport_block_during_derivation_is_not_swallowed(self) -> None:
         eml = _eml(["Body."])
@@ -896,14 +905,15 @@ class DraftFullTextReuseTests(HermeticProcessTestCase):
                 preview_lines=1,
                 fallback_message_id="other@example.test",
             )
-        self.assertEqual(["thread", "list", "export", "read", "export", "read"], hit_calls)
+        # Issue #161: hit has bound scan_inventory source (skips full_inventory); control has mismatched fallback_message_id.
+        self.assertEqual(["thread", "list", "export", "read", "read"], hit_calls)
         self.assertEqual(1, hit_snapshot["starts_by_purpose"]["full_read"])
         self.assertEqual(hit["injection_barrier"], control["injection_barrier"])
         self.assertEqual(
             hit["draft"]["review"]["execute_request_sha256"],
             control["draft"]["review"]["execute_request_sha256"],
         )
-        self.assertEqual(control_calls, hit_calls)
+        self.assertEqual(["thread", "list", "export", "read", "export", "read"], control_calls)
 
     def test_p1_eml_path_stays_inactive_in_the_reuse_draft(self) -> None:
         eml = _eml(["Body."])
