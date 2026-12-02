@@ -2484,7 +2484,12 @@ wie bisher und propagiert statische `*_alias_invalid`.
   kollidierte mit dem eigenen unkonsumierten Handoff); ein scheiternder Tag schreibt dort nichts.
 - *Fenster-Transaktion:* Jedes Datumsfenster arbeitet auf Kopien der bekannten Message-/Envelope-IDs; nur ein
   erfolgreich gelesenes Fenster gibt sie frei. Ein Fehler verwirft Kandidaten **und** ID-Marken, sonst würde eine
-  später erneut gelistete Mail still übersprungen.
+  später erneut gelistete Mail still übersprungen. Bei Teilfehlern nach mindestens einem erfolgreich gelesenen
+  Tag sichert `data/mail-desk/sent-sync-checkpoint.json` (`schema_version: 1`, `account`, `folder`,
+  `coverage_start`, `completed_dates`, `candidates`) die bereits gelesenen Fenster atomar (`checkpoint_saved`,
+  `checkpoint_days` im Fehler-Result/`sync_window_failed`-Envelope), ohne `new-sent-items.json`,
+  `sent-index.jsonl` oder `covered_through` zu verändern; der Rerun überspringt gecachte Tage, korrupte/unpassende
+  Checkpoints werden verworfen und nach erfolgreichem Gesamt-Commit gelöscht.
 - *Überhang:* Mehr als 200 neue Items werden in **200er-Batches** committet (älteste zuerst): 200 übergeben und
   indexiert, Rest unindexiert; `truncated`/`deferred_count` plus Recovery. Nach Ledger-Konsum wird der
   Watermark-Tag erneut gescannt und der nächste Batch erzeugt (kein Skip, kein Verlust); offenes Pending bleibt

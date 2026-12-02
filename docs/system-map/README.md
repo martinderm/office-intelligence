@@ -795,7 +795,9 @@ Recovery-Aufruf. Recovery eines Tages nur über
 `handoff_deferred`), nicht über `--sync-sent N`/`count` oder `sync_sent_items(dates=[D])`, das D+1 mitliest;
 Datums-CLI bewusst nicht vorhanden. Scheitert ein
 Datumsfenster, wird der ganze Lauf vor jedem Handoff-/Index-Write verweigert (`sync_window_failed`,
-`failed_dates`), damit das Wasserzeichen keine ältere Lücke überspringt.
+`failed_dates`), damit das Wasserzeichen keine ältere Lücke überspringt; wurden zuvor bereits `>= 1` Tage
+erfolgreich gelesen, sichert `data/mail-desk/sent-sync-checkpoint.json` die abgeschlossenen Tagesfenster atomar
+für den nächsten Rerun (`checkpoint_saved`, `checkpoint_days`) und wird nach erfolgreichem Gesamt-Commit entfernt.
 `new_count`/`new_items`/`handoff` stehen auch in allen Fehler-Envelopes; `write_state` unterscheidet dort
 wahrheitsgemäß `none`, `state` (nur `sent-sync-state.json`/Coverage-Schranke geschrieben, kein Handoff/Index)
 und `unknown` (Schreibfehler — auch ein Handoff-Write nach möglicher atomarer Publikation — Plattenstand
