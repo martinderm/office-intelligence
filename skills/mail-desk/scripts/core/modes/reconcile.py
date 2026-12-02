@@ -113,9 +113,11 @@ def run_reconcile_mode(
 ) -> dict[str, Any]:
     """Assess one recovery journal; local repairs require explicit approval.
 
-    The default is deliberately read-only.  `apply_local_repairs` can fill only
-    missing local index/log/evidence records after a fresh target verification;
-    it never copies, deletes, or otherwise mutates the mailbox.
+    The default is deliberately read-only **for the mailbox**.  `apply_local_repairs`
+    can fill only missing local index/log/evidence records after a fresh target
+    verification; it never copies, deletes, or otherwise mutates mailbox state.
+    A completed run may still prune consumed entries from the local
+    ``batch-inspected.json`` cache.
     """
     resolve_data = _dep(dependencies, "resolve_data_dir", resolve_data_dir)
     resolve_index = _dep(dependencies, "resolve_final_index_path", resolve_final_index_path)
@@ -323,4 +325,15 @@ def run_reconcile_mode(
     ]
     handoff = collect_synthesis_handoff(recovered_items, recovered_results) if not needs_review else empty_synthesis_handoff()
     status = "completed" if not needs_review else "recovery_required"
-    return {"ok": not needs_review, "mode": "reconcile", "status": status, "recovery_required": needs_review, "read_only": not apply_local, "recovery_journal": str(journal_path), "run_id": run_id, "total_checked": len(results), "repaired_count": repaired_count, "results": results, "synthesis_handoff": handoff, "completion_report": completion_report(source="reconcile", status=status, verified_message_ids=[row.get("message_id", "") for row in results if row.get("recovery_state") == "complete"], recovery_required=needs_review, handoff=handoff), "message": "Recovery report is read-only." if not apply_local else "Approved local recovery repairs applied; mailbox was not mutated."}
+    if apply_local:
+        message = "Approved local recovery repairs applied; mailbox was not mutated."
+        if not needs_review:
+            message += " Consumed inspection-cache entries were pruned."
+    elif not needs_review:
+        message = (
+            "Recovery report is read-only for the mailbox; consumed "
+            "inspection-cache entries were pruned."
+        )
+    else:
+        message = "Recovery report is read-only for the mailbox."
+    return {"ok": not needs_review, "mode": "reconcile", "status": status, "recovery_required": needs_review, "read_only": not apply_local, "recovery_journal": str(journal_path), "run_id": run_id, "total_checked": len(results), "repaired_count": repaired_count, "results": results, "synthesis_handoff": handoff, "completion_report": completion_report(source="reconcile", status=status, verified_message_ids=[row.get("message_id", "") for row in results if row.get("recovery_state") == "complete"], recovery_required=needs_review, handoff=handoff), "message": message}

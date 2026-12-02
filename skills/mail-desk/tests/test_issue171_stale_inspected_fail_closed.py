@@ -57,6 +57,7 @@ def _cached_email(
     message_id: str = STALE_MESSAGE_ID,
     *,
     preview: str = "Could you confirm this?",
+    is_known: bool = False,
 ) -> dict[str, object]:
     return {
         "envelope_id": envelope_id,
@@ -68,7 +69,7 @@ def _cached_email(
         "date": "2026-12-01",
         "preview": preview,
         "attachments": [],
-        "is_known": False,
+        "is_known": is_known,
     }
 
 
@@ -172,11 +173,13 @@ def _run_draft(
     fetch: Mock,
     count: int,
     order: str = "oldest",
+    skip_known: bool = True,
 ) -> dict[str, object]:
     return draft_mode.run_draft_mode(
         {
             "count": count,
             "order": order,
+            "skip_known": skip_known,
             "output_file": str(data_dir / "batch-manifest.json"),
         },
         data_dir=data_dir,
@@ -373,6 +376,82 @@ class StaleInspectedCacheFilterTests(unittest.TestCase):
             fetch.assert_called_once()
             self.assertEqual([FRESH_ENVELOPE], _manifest_envelope_ids(result))
 
+    def test_cache_is_bypassed_when_skip_known_is_false(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = _data_dir(temporary)
+            _write_cache(
+                data_dir,
+                [
+                    _cached_email("10070", "known@example.test", is_known=True),
+                    _cached_email("10071", "unknown@example.test", is_known=False),
+                ],
+            )
+            _write_index(data_dir, [])
+            fetch = Mock(return_value=([_fresh_email()], 0))
+
+            result = _run_draft(
+                data_dir,
+                reader=_full_read_succeeds,
+                fetch=fetch,
+                count=2,
+                skip_known=False,
+            )
+
+            fetch.assert_called_once()
+            self.assertIs(False, fetch.call_args.kwargs["skip_known"])
+            self.assertEqual([FRESH_ENVELOPE], _manifest_envelope_ids(result))
+
+    def test_skip_known_true_still_reuses_a_valid_unknown_cache_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = _data_dir(temporary)
+            _write_cache(
+                data_dir,
+                [
+                    _cached_email("10070", "known@example.test", is_known=True),
+                    _cached_email("10071", "unknown@example.test", is_known=False),
+                ],
+            )
+            _write_index(data_dir, [])
+            fetch = Mock()
+
+            result = _run_draft(
+                data_dir,
+                reader=_full_read_succeeds,
+                fetch=fetch,
+                count=2,
+                skip_known=True,
+            )
+
+            fetch.assert_not_called()
+            self.assertEqual(["10071"], _manifest_envelope_ids(result))
+
+    def test_cache_count_slice_selects_exactly_one_valid_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = _data_dir(temporary)
+            _write_cache(
+                data_dir,
+                [
+                    _cached_email("10071", "first@example.test"),
+                    _cached_email("10080", "second@example.test"),
+                ],
+            )
+            _write_index(data_dir, [])
+            fetch = Mock()
+
+            result = _run_draft(
+                data_dir,
+                reader=_full_read_succeeds,
+                fetch=fetch,
+                count=1,
+            )
+
+            fetch.assert_not_called()
+            self.assertEqual(["10071"], _manifest_envelope_ids(result))
+            self.assertEqual(1, result["total_drafted"])
+            self.assertEqual(1, result["candidate_count"])
+            self.assertEqual(1, result["expected_count"])
+            self.assertIs(False, result["allow_fewer"])
+
 
 class FailedReadFailClosedTests(unittest.TestCase):
     """Acceptance criteria 2 and 3: a failed read is never a completed draft."""
@@ -396,6 +475,36 @@ class FailedReadFailClosedTests(unittest.TestCase):
             self.assertEqual([FRESH_ENVELOPE], _manifest_envelope_ids(result))
             self.assertNotIn(STALE_MESSAGE_ID, _cached_message_ids(cache))
 
+    def test_mixed_failed_and_ok_cache_is_discarded_with_one_fresh_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            data_dir = _data_dir(temporary)
+            cache = _write_cache(
+                data_dir,
+                [
+                    _cached_email("10071", "failed@example.test"),
+                    _cached_email("10080", "ok@example.test"),
+                ],
+            )
+            _write_index(data_dir, [])
+            fetch = Mock(return_value=([_fresh_email()], 0))
+
+            def reader(envelope_id: object, *args: object, **kwargs: object) -> dict[str, object]:
+                if str(envelope_id) == "10071":
+                    return _full_read_fails(envelope_id)
+                return _full_read_succeeds(envelope_id, *args, **kwargs)
+
+            result = _run_draft(
+                data_dir,
+                reader=reader,
+                fetch=fetch,
+                count=2,
+            )
+
+            fetch.assert_called_once()
+            self.assertTrue(result["ok"])
+            self.assertEqual([FRESH_ENVELOPE], _manifest_envelope_ids(result))
+            self.assertEqual([], _cached_message_ids(cache))
+
     def test_unclean_rescan_after_failed_cached_read_is_not_completed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             data_dir = _data_dir(temporary)
@@ -417,6 +526,14 @@ class FailedReadFailClosedTests(unittest.TestCase):
             self.assertNotEqual("Completed", envelope["state"])
             fetch.assert_called_once()
             self.assertNotIn(STALE_MESSAGE_ID, _cached_message_ids(cache))
+            manifest = json.loads(
+                (data_dir / "batch-manifest.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual([FRESH_ENVELOPE], [item["envelope_id"] for item in manifest["items"]])
+            self.assertEqual(
+                "failed",
+                manifest["items"][0]["decision"]["read_escalation"]["status"],
+            )
 
     def test_failed_read_on_fresh_scan_is_not_reported_completed(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -436,6 +553,14 @@ class FailedReadFailClosedTests(unittest.TestCase):
             envelope = runner._result_envelope(dict(result), "draft")
             self.assertFalse(envelope["success"])
             self.assertNotEqual("Completed", envelope["state"])
+            manifest_path = data_dir / "batch-manifest.json"
+            self.assertTrue(manifest_path.is_file())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual([FRESH_ENVELOPE], [item["envelope_id"] for item in manifest["items"]])
+            self.assertEqual(
+                "failed",
+                manifest["items"][0]["decision"]["read_escalation"]["status"],
+            )
 
 
 class ConsumedInspectedCacheTests(unittest.TestCase):
@@ -571,6 +696,8 @@ class ConsumedInspectedCacheTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             data_dir = _data_dir(temporary)
             _reconcile_fixture(data_dir)
+            index_before = (data_dir / "final-location-index.json").read_bytes()
+            log_before = (data_dir / "action-log.jsonl").read_bytes()
             cache = _write_cache(
                 data_dir,
                 [
@@ -579,12 +706,26 @@ class ConsumedInspectedCacheTests(unittest.TestCase):
                 ],
             )
 
-            result = reconcile_mode.run_reconcile_mode(
-                {"check_folders": False}, data_dir=data_dir
-            )
+            with patch.object(
+                reconcile_mode, "verify_in_target_folder", Mock()
+            ) as verify_folder:
+                result = reconcile_mode.run_reconcile_mode(
+                    {"check_folders": False}, data_dir=data_dir
+                )
 
+            verify_folder.assert_not_called()
             self.assertTrue(result["ok"])
             self.assertEqual("completed", result["status"])
+            self.assertIs(True, result["read_only"])
+            self.assertEqual(
+                "Recovery report is read-only for the mailbox; consumed "
+                "inspection-cache entries were pruned.",
+                result["message"],
+            )
+            self.assertEqual(
+                index_before, (data_dir / "final-location-index.json").read_bytes()
+            )
+            self.assertEqual(log_before, (data_dir / "action-log.jsonl").read_bytes())
             remaining = json.loads(cache.read_text(encoding="utf-8"))["emails"]
             self.assertEqual(["foreign@example.test"], [email["message_id"] for email in remaining])
 

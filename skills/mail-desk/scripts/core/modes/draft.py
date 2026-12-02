@@ -542,13 +542,15 @@ def run_draft_mode(
     # Issue #171: a cache may only supply entries that still carry their own
     # Message-ID, are not yet in the final-location index, and are requested
     # with the default order.  A non-default order has no trustworthy cache
-    # ordering evidence, so the run lists INBOX instead of silently ignoring it.
+    # ordering evidence, and ``skip_known=false`` asks for a fresh scan that
+    # may include known mail, so the cache is bypassed in both cases.
     cache_candidates: list[dict[str, Any]] = []
     if (
         not config.get("force_fetch")
         and not date
         and not query
         and order == "oldest"
+        and skip_known
         and Path(inspected_file).exists()
     ):
         try:

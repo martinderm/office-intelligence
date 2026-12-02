@@ -38,16 +38,16 @@ def prune_consumed_inspected_cache(
         "file_deleted": False,
         "error": None,
     }
-    consumed = {
-        normalize_message_id(str(message_id))
-        for message_id in consumed_message_ids
-        if str(message_id or "").strip()
-    }
-    if not consumed:
-        return outcome
-
-    cache_path = Path(data_dir) / INSPECTED_CACHE_FILENAME
     try:
+        consumed = {
+            normalize_message_id(str(message_id))
+            for message_id in consumed_message_ids
+            if str(message_id or "").strip()
+        }
+        if not consumed:
+            return outcome
+
+        cache_path = Path(data_dir) / INSPECTED_CACHE_FILENAME
         if not cache_path.is_file():
             return outcome
         data = json.loads(cache_path.read_text(encoding="utf-8"))

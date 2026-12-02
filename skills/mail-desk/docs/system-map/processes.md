@@ -87,11 +87,13 @@ Definiert in [`references/batch-runner.md`](../../references/batch-runner.md) un
    - Bei sonstiger Mehrdeutigkeit verbleibt das Item ohne automatische Verschiebung in `INBOX`.
 4. Berechnet den `review_hash` über alle vorgeschlagenen Aktionen und emittiert das `DraftManifest`.
 5. **Transienter Inspect-Cache (Issue #171):** Ein vorhandenes
-   `data/mail-desk/batch-inspected.json` wird nur bei `order="oldest"` und nur
-   für Einträge mit eigener normalisierter Message-ID wiederverwendet, die nicht
-   im aktuellen `final-location-index.json` stehen; Einträge ohne ID, bereits
-   geroutete Einträge und jeder nicht-default Order führen zu einem frischen
-   INBOX-Listing. Ein `read_escalation.status="failed"` bzw.
+   `data/mail-desk/batch-inspected.json` wird nur bei `order="oldest"` +
+   `skip_known=true` und nur für Einträge mit eigener normalisierter
+   Message-ID wiederverwendet, die nicht im aktuellen
+   `final-location-index.json` stehen; Einträge ohne ID, bereits geroutete
+   Einträge, jeder nicht-default Order und `skip_known=false` führen zu einem
+   frischen INBOX-Listing (das bekannte Mails gemäß Flag liefern darf). Ein
+   `read_escalation.status="failed"` bzw.
    `review_reason="read_escalation_failed"` verwirft den Cache und listet genau
    einmal neu; bleibt der frische Satz unsauber, endet der Lauf `ok=false` mit
    `status="read_escalation_failed"` (Manifest bleibt für Review geschrieben).
@@ -370,7 +372,9 @@ read-only Report + optionaler Repair-Pfad über `scripts/core/modes/reconcile.py
 separat — siehe die Modul-Zelle „Integrität & Reconcile" in der L2-Karte. Ein
 Batch-Reconcile mit vollständig verifiziertem Satz (`status="completed"`) prunt
 nach Issue #171 die konsumierten `batch-inspected.json`-Einträge über dieselbe
-Message-ID-Bindung wie `execute`; ein `recovery_required`-Lauf ändert den Cache nicht.
+Message-ID-Bindung wie `execute`; ein `recovery_required`-Lauf ändert den Cache
+nicht. `read_only`/„read-only" bezieht sich dabei ausschließlich auf die
+Mailbox, nicht auf den lokalen Cache.
 
 ---
 
