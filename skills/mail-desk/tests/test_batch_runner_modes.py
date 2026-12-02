@@ -293,6 +293,8 @@ class SyncSentModeTests(unittest.TestCase):
                 "ok": True,
                 "mode": "sync_sent",
                 "folder": "Gesendet",
+                "envelopes_examined": 12,
+                "envelopes_replayed": 0,
                 "total_envelopes_examined": 12,
                 "new_entries_indexed": 4,
                 # #88 (D): the legacy tuple contract also reports new_count/new_items (items unknown).

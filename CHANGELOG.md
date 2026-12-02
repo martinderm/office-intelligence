@@ -8,6 +8,27 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
 
 ## [Unreleased]
 
+### 2026-12-02 - Mail-Desk: Batch-Artefakte, Sync-Replay-Zähler und HTML-Preview (Issue #172)
+
+#### Fixed
+
+- **Wrapper-Retention schützt den aktiven Satz:** `_prune_output_dir` erhält den
+  aktiven Envelope und die aktive Progress-Datei des laufenden Aufrufs immer;
+  `--keep N` begrenzt nur die ungeschützten Dateien. Der exakte Incident-Trigger
+  bleibt unbekannt; parallele Same-Mode-Läufe können sich weiterhin gegenseitig
+  prunen (Restrisiko).
+- **Sync-Sent-Checkpoint-Replays sind ehrlich gezählt:** Checkpoint-Tage liefern
+  `envelopes_replayed`; `envelopes_examined` bleibt die Zahl der Live-Reads,
+  `total_envelopes_examined = envelopes_examined + envelopes_replayed`. Der
+  Erfolgs- und der Partial-Envelope sowie der Wrapper-Summary tragen den neuen
+  additiven Zähler.
+- **HTML-only Preview-Fallback:** Nach erfolgreichem Full-Read füllt ein leeres
+  Preview-Feld aus dem bereits auf 600 Zeichen begrenzten Full-Read-Preview;
+  kein Full-Text-Leak über 600 Zeichen.
+- Synchronisiert: L1-/L2-System-Map, `references/batch-runner.md`,
+  `references/cli-operations.md`; Regressionen in
+  `tests/test_issue172_batch_artifacts.py`.
+
 ### 2026-12-02 - Mail-Desk: stale Inspect-Cache fail-closed (Issue #171)
 
 #### Fixed
