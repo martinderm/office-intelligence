@@ -210,18 +210,29 @@ def _sync_sent_manifest(args: argparse.Namespace) -> dict[str, object] | None:
     }
 
 
-def _prune_output_dir(run_dir: Path, keep: int) -> None:
+def _prune_output_dir(
+    run_dir: Path,
+    keep: int,
+    protected_paths: tuple[Path, ...] = (),
+) -> None:
     """Retain the newest ``keep`` envelope/progress files, delete the rest.
 
     Envelope and progress file names share a ``<mode>-<timestamp>`` prefix, so
     descending name order is newest-first. Files matching neither pattern are
-    left untouched; an empty or missing ``run_dir`` is a no-op.
+    left untouched; an empty or missing ``run_dir`` is a no-op.  ``protected_paths``
+    are the active wrapper run's own files: they are always retained, and the
+    ``keep`` cap applies to the unprotected remainder so a clock rollback or a
+    long-running execute can never prune the file the wrapper just reported.
     """
     if not run_dir.is_dir():
         return
+    protected_names = {Path(path).name for path in protected_paths}
     for pattern in ("*-envelope.json", "*-progress.log"):
         files = sorted(run_dir.glob(pattern), key=lambda path: path.name, reverse=True)
-        for stale in files[keep:]:
+        protected = [path for path in files if path.name in protected_names]
+        unprotected = [path for path in files if path.name not in protected_names]
+        retain_unprotected = max(keep - len(protected), 0)
+        for stale in unprotected[retain_unprotected:]:
             stale.unlink()
 
 
@@ -258,7 +269,8 @@ def _summary(args: argparse.Namespace, envelope_path: Path, progress_path: Path,
         if runner_data.get("executed_count") is not None:
             data["executed_count"] = runner_data.get("executed_count")
         for key in ("recovery_required", "date_windows_synced", "envelopes_examined",
-                    "total_envelopes_examined", "new_entries_indexed", "new_count", "reason_code",
+                    "envelopes_replayed", "total_envelopes_examined", "new_entries_indexed",
+                    "new_count", "reason_code",
                     "write_state", "truncated", "coverage_start", "coverage_end", "covered_days",
                     "total_days", "coverage_complete", "next_start", "follow_up_hint",
                     "since_requested", "since_ignored", "since_ignored_reason",
@@ -295,7 +307,7 @@ def main() -> int:
     parser.add_argument("--apply", action="store_true", help="with reconcile: apply verified local repairs (explicit CLI approval; never mutates the mailbox)")
     parser.add_argument("--approved-by", default=None, help="reviewer identity recorded in the --apply recovery receipt")
     parser.add_argument("--timeout", type=int, default=900, help="runner timeout in seconds")
-    parser.add_argument("--keep", type=_positive_int, default=10, help="retain the newest N envelope/progress pairs in tmp/mail-batch (default 10)")
+    parser.add_argument("--keep", type=_positive_int, default=10, help="retain the newest N envelope/progress pairs in tmp/mail-batch (default 10); the active run's pair is always retained")
     args = parser.parse_args()
     if args.apply and args.mode != "reconcile":
         parser.error("--apply requires the reconcile mode")
@@ -419,7 +431,11 @@ def main() -> int:
 
     summary = _summary(args, envelope_path, progress_path, proc)
     try:
-        _prune_output_dir(run_dir, args.keep)
+        _prune_output_dir(
+            run_dir,
+            args.keep,
+            protected_paths=(envelope_path, progress_path),
+        )
     except OSError as exc:
         # Pruning is hygiene only; never mask the runner's outcome.
         summary["prune_error"] = str(exc)

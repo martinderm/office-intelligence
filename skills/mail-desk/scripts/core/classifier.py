@@ -330,8 +330,12 @@ def classify_email_two_pass(
             final_index=final_index,
             account=account,
         )
-        # Keep the initial bounded preview in the manifest so escalated full-body text never leaks into batch-manifest.json.
-        full_item["preview"] = preview_item.get("preview", "")
+        # Keep the initial bounded preview in the manifest so escalated full-body
+        # text never leaks into batch-manifest.json.  If the preview source was
+        # empty (HTML-only mail or an empty preview snapshot), fall back to the
+        # full read's already bounded preview and enforce the 600-char ceiling.
+        fallback_preview = preview_item.get("preview") or full_item.get("preview") or ""
+        full_item["preview"] = str(fallback_preview)[:600]
         full_item["decision"]["read_escalation"] = {
             "level": "full_body",
             "triggers": triggers,
