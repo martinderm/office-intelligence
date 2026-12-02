@@ -64,10 +64,14 @@ the mail stays in `INBOX`, not in the `Newsletter` mapping.
 
 ## Backend mapping
 
-The catalog names above describe the intended business target. The selected backend maps it to a concrete mailbox state:
+The catalog names above describe the intended business target. Both supported backends are equal first-class realizations of the single Reply-Routing invariant: when `needs_reply=true`, the mail MUST remain in `INBOX` (`review_required: true`) until verifiable reply evidence exists (own `SENT` message in the same thread, newer than the original mail, addressed to sender or `Reply-To`, and not a pure forward). Topic/project attribution (assigning a target label or category) is distinct from archiving / removing `INBOX`, which is prohibited until reply evidence is verified.
 
-- Gmail: an agreed Gmail label and, if applicable, an explicit Inbox state.
-- Himalaya / IMAP: a target folder.
+- **Gmail:**
+  - An agreed Gmail label plus an explicit Inbox state (`INBOX` label removal = archive).
+  - Bulk queries MUST exclude `-label:Mail-Desk/review-required -label:inbox-review`.
+  - Never strip `INBOX` when `review_required: true`; always enforce Verify-by-Readback before `INBOX` removal.
+- **Himalaya / IMAP:**
+  - A target folder plus mandatory `final-location-index.json` tracking.
 
 Read the selected adapter under `references/backends/` for command syntax, safety constraints, and final-location verification.
 

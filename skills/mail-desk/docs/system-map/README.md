@@ -1,5 +1,20 @@
 # Mail-Desk — Subsystem System Map
 
+**Issue #141 (Reply-Routing-Invariante & Gmail-Äquivalenz):**
+`SKILL.md` verankert die Pflicht-Invariante, dass Mails mit `needs_reply=true` in
+`INBOX` (`review_required: true`) verbleiben, bis verifizierbare Antwort-Evidenz
+(`SENT` im selben Thread, jünger als Originalmail, an Absender/`Reply-To`, kein
+reiner Forward) vorliegt (Ziel-Label-Zuordnung getrennt von Archivierung/`INBOX`-Entfernung).
+`references/folder-rules.md`, `references/log-schema.md` und
+`references/backends/gmail.md` stellen Himalaya/IMAP (mit verpflichtendem
+`final-location-index.json` inkl. `review_required`-Boolean) und Gmail (Location-SSOT
+über `gmail_thread_id`/`gmail_message_id`, Schutzlabel `Mail-Desk/review-required`,
+Bulk-Ausschluss `-label:Mail-Desk/review-required -label:inbox-review`,
+`in:sent`-Threadprüfung, `action: "review-cleared"` / `review_required: false` +
+Verify-by-Readback vor `INBOX`-Entfernung, Paging bis zur leeren Seite statt
+`resultCountEstimate`, optionales `final-location-index.json` und
+`data/mail-desk/routing-journal.jsonl`) als gleichwertige Realisierungen auf.
+
 **Issue #162 (`--order newest` Top-Down-Paging & v3 `after`/`before`-Queries):**
 `scripts/mail_desk_batch_runner.py` ergänzt `get_newest_envelopes()` für direktes
 Top-Down-Paging (`envelope list -f <folder> -s <count>`, v3 mit `max_pages=1` als

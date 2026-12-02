@@ -616,7 +616,7 @@ data/mail-desk/archive/2026-W17/replies-needed.jsonl
 
 ## final-location-index.json
 
-Optional, aber empfohlen für schnelle Quellauflösung aus Projekt-/Topic-Referenzen.
+Mandatory for folder/IMAP backends (Himalaya); **optional** for label-based backends (Gmail) where Gmail itself is the location SSOT via `Mail-Desk/review-required` + Verify-by-Readback (with optional append-only `data/mail-desk/routing-journal.jsonl` for auditability).
 
 Path:
 
@@ -643,6 +643,7 @@ Minimalstruktur:
       "backend": "gmail",
       "final_folder": "Projekte/XYZ",
       "final_label": "Projekte/XYZ",
+      "review_required": false,
       "gmail_message_id": "gmail-message-id",
       "gmail_thread_id": "gmail-thread-id",
       "updated_at": "2026-04-27T11:14:00Z",
@@ -655,10 +656,12 @@ Minimalstruktur:
 
 Regeln:
 
+- `review_required` (boolean): Pflichtfeld für Reply-Schutz. Ein `needs_reply=true`-Fall darf nicht als `final_location: "archived"` (oder `archived`) geschlossen werden, solange keine verifizierte Antwort-Evidenz vorliegt (`review_required: false`).
 - Keine Mailinhalte im Index speichern.
 - Backend-spezifische Locator-Felder nur zusammen mit der jeweiligen finalen Location interpretieren.
 - Schlüssel pro Eintrag ist die normalisierte `message_id`.
 - Bei fehlender Message-ID optional analog über `message_key` arbeiten.
+- Optionales `data/mail-desk/routing-journal.jsonl` (append-only) kann Routing- und `review-cleared`-Übergänge protokollieren, wenn `final-location-index.json` bei Gmail weggelassen wird.
 
 CLI-Helfer (`skills/mail-desk/scripts/`):
 
