@@ -59,20 +59,25 @@ def _process_is_alive(pid: int) -> bool | None:
     return True
 
 
-def _stale_running_state(state: dict[str, Any]) -> bool:
-    """Whether ``state`` is a running record whose owner process is gone.
+def _has_valid_pid(state: dict[str, Any]) -> bool:
+    pid = state.get("pid")
+    return isinstance(pid, int) and not isinstance(pid, bool) and pid > 0
 
-    Legacy states without an owner pid keep their status: ownership is not
-    provable, and guessing could overwrite a live run from an older version.
-    """
+
+def _stale_running_state(
+    state: dict[str, Any],
+    *,
+    superseding_run_id: str | None = None,
+) -> bool:
+    """Whether ``state`` is a running record whose owner process is gone or superseded."""
     if state.get("status") != "running":
         return False
-    pid = state.get("pid")
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-        return False
-    if pid == os.getpid():
-        return False
-    return _process_is_alive(pid) is False
+    if _has_valid_pid(state):
+        pid = state["pid"]
+        if pid == os.getpid():
+            return False
+        return _process_is_alive(pid) is False
+    return bool(superseding_run_id and state.get("run_id") != superseding_run_id)
 
 
 def _settled_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -113,7 +118,11 @@ def _settled_view(state: dict[str, Any]) -> dict[str, Any]:
     return _settled_state(state) if _stale_running_state(state) else state
 
 
-def settle_stale_runner_progress(path: Path) -> dict[str, Any] | None:
+def settle_stale_runner_progress(
+    path: Path,
+    *,
+    superseding_run_id: str | None = None,
+) -> dict[str, Any] | None:
     """Read progress state and *mutate* a killed run's leftover ``running`` state.
 
     This is the writer-side settlement; it runs inside the tracker constructor
@@ -122,7 +131,7 @@ def settle_stale_runner_progress(path: Path) -> dict[str, Any] | None:
     without writing.
     """
     state = _load_progress_state(path)
-    if state is None or not _stale_running_state(state):
+    if state is None or not _stale_running_state(state, superseding_run_id=superseding_run_id):
         return state
     # Narrow the read/write race: settle only the exact record that was
     # classified stale.  A newer run that wrote in between is returned as-is.
@@ -198,7 +207,10 @@ class BatchProgressTracker:
         # A previous run may have been killed before it could write a terminal
         # state.  Settle it now and keep its bounded identity in the new state;
         # if the new write fails, the old file is already no longer "running".
-        previous = settle_stale_runner_progress(self.progress_file)
+        previous = settle_stale_runner_progress(
+            self.progress_file,
+            superseding_run_id=self.run_id,
+        )
         self.interrupted_previous_run: dict[str, Any] | None = None
         if (
             isinstance(previous, dict)

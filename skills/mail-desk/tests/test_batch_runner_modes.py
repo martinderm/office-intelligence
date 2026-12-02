@@ -441,7 +441,7 @@ class ExecuteModeTests(unittest.TestCase):
 
         self.assertTrue(result["ok"])
         self.assertEqual("copied-42", result["results"][0]["new_envelope_id"])
-        self.assertEqual(["mail:copy", "mail:delete"], [event for event in events if event.startswith("mail:")])
+        self.assertEqual(["mail:read", "mail:copy", "mail:delete"], [event for event in events if event.startswith("mail:")])
         self.assertLess(events.index("save"), events.index("flush"))
         self.assertLess(events.index("save"), events.index("resolve"))
         self.assertEqual(1, action.call_count)

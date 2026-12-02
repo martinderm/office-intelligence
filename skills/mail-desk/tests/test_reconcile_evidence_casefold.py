@@ -74,7 +74,7 @@ class EvidenceCasefoldTests(unittest.TestCase):
         return reconcile.run_reconcile_mode(
             {"check_folders": True},
             data_dir=data_dir,
-            dependencies={"verify_in_target_folder": Mock(return_value="99")},
+            dependencies={"verify_in_target_folder": Mock(side_effect=lambda folder, *_a, **_kw: None if folder == "INBOX" else "99")},
         )
 
     def test_uppercase_evidence_message_id_is_detected(self) -> None:

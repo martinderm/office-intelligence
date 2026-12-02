@@ -1244,3 +1244,10 @@ Tests: `skills/mail-desk/tests/test_sent_ledger_adapter.py`,
 - **Duplikate & Subject-Abweichungen:** Bei mehreren Treffern derselben `message_id` gewinnt ein exakter case-insensitiver Subject-Treffer; weicht der Listing-Betreff durch Emoji, Spacing oder Kürzung ab, gewinnt der erste (neueste-zuerst) `message_id`-Treffer (wirkt einheitlich für `execute` und `reconcile`).
 - **Verweise:** [Mail-Desk L2](../../skills/mail-desk/docs/system-map/README.md), [Himalaya-Backend](../../skills/mail-desk/references/backends/himalaya.md), Tests: `skills/mail-desk/tests/test_issue160_v3_verify_msgid.py`.
 
+### Issue #111 — Source Message-ID Guard, Reconcile `source_present` & Stale `runner-progress.json`
+
+- **Source-Guard (`modes/execute.py`):** Vor `copy_started` bei `copy_as_move` (`target != source`, Standard-Copy und nativer v3-Move) verifiziert `_verify_source_message_id_before_mutation` den Quell-`Message-Id`-Header; Mismatch bricht fail-closed (`needs_mailbox_review`) vor jeder Mailbox-Mutation ab.
+- **Reconcile (`modes/reconcile.py`):** Cross-folder `copy_as_move` mit `check_folders=True` und `folder_verified=True` protokolliert `source_present: bool | None` und liefert bei `source_present=True` den Zustand `recovery_state="needs_source_cleanup"` (ohne Journal-Abschluss auf `"complete"`).
+- **Progress-Settlement (`core/progress.py`):** Legacy-`running`-Einträge ohne gültige `pid` bleiben bei reinen Leseaufrufen unverändert und werden erst beim Start eines neuen `BatchProgressTracker` mit abweichender `run_id` auf `"aborted"` gesetzt (tote `pid`s werden weiterhin jederzeit bereinigt).
+- **Verweise:** [Mail-Desk L2](../../skills/mail-desk/docs/system-map/README.md#issue-111--source-message-id-guard-reconcile-source_present--stale-runner-progressjson), [CLI-Operations](../../skills/mail-desk/references/cli-operations.md), Tests: `skills/mail-desk/tests/test_issue111_source_guard_reconcile.py`.
+
