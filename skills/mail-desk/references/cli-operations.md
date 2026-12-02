@@ -137,7 +137,8 @@ Konsument weiterbetrieben werden muss; nie für neue Aufrufer.
    `sync_sent_items_by_dates_report(dates=['D'], include_next_day=False, max_pages=...)`, nicht über
    `--count`/`--sync-sent N` (keine Datums-CLI).
    Der Summary-Envelope nennt `new_count`, `reason_code`, `write_state`, `truncated`, `coverage_*`,
-   `next_start`, `follow_up_hint` und `handoff` (nur Zähler);
+   `next_start`, `follow_up_hint` und `handoff` (nur Zähler); `envelopes_examined` zählt Live-Reads,
+   `envelopes_replayed` Checkpoint-Replays, `total_envelopes_examined` ist die Summe.
    die Items stehen im persistierten Runner-Envelope und im Handoff. Bei `write_state: unknown`
    fehlt `new_count` (nicht verifiziert).
    Es führt keine Send-/APPEND-Aktion aus.
@@ -181,7 +182,9 @@ Konsument weiterbetrieben werden muss; nie für neue Aufrufer.
    optional; ohne Angabe bindet der Runner den Account automatisch aus der
    Workspace-Backend-Datei. `--keep N` (Default 10, Minimum 1) steuert die
    Persistenz-Hygiene: pro Dateimuster bleiben nur die neuesten N
-   Envelope-/Progress-Dateien in `tmp/mail-batch/` erhalten.
+   Envelope-/Progress-Dateien in `tmp/mail-batch/` erhalten; der aktive
+   Envelope und die aktive Progress-Datei des laufenden Aufrufs bleiben immer
+   erhalten.
    `reconcile` ist ohne Zusatzflag **mailbox-read-only**; ein abgeschlossener
    Lauf darf konsumierte Einträge aus dem lokalen `batch-inspected.json`
    entfernen. `--apply` ist nur mit

@@ -41,6 +41,7 @@ def _dependency(
 
 def _success_envelope(sync_result: Mapping[str, Any], folder: str, dd: Path) -> dict[str, Any]:
     examined = int(sync_result.get("envelopes_examined", 0) or 0)
+    replayed = int(sync_result.get("envelopes_replayed", 0) or 0)
     new_items = list(sync_result.get("new_items") or [])
     envelope: dict[str, Any] = {
         "ok": True,
@@ -50,7 +51,8 @@ def _success_envelope(sync_result: Mapping[str, Any], folder: str, dd: Path) -> 
         # counts are the real, summed envelope number (MD-SE2 separation).
         "date_windows_synced": int(sync_result.get("date_windows_synced", 0) or 0),
         "envelopes_examined": examined,
-        "total_envelopes_examined": examined,
+        "envelopes_replayed": replayed,
+        "total_envelopes_examined": examined + replayed,
         "new_entries_indexed": int(sync_result.get("new_entries_indexed", 0) or 0),
         # Additive (#88): the Sent Items that are new relative to the previous index state.
         "new_count": int(sync_result.get("new_count", len(new_items)) or 0),
@@ -270,7 +272,10 @@ def run_sync_sent_mode(
         partial["failed_dates"] = list(error.failed_dates)
         partial["date_windows_synced"] = int(error.result.get("date_windows_synced", 0) or 0)
         partial["envelopes_examined"] = int(error.result.get("envelopes_examined", 0) or 0)
-        partial["total_envelopes_examined"] = partial["envelopes_examined"]
+        partial["envelopes_replayed"] = int(error.result.get("envelopes_replayed", 0) or 0)
+        partial["total_envelopes_examined"] = (
+            partial["envelopes_examined"] + partial["envelopes_replayed"]
+        )
         partial["checkpoint_saved"] = bool(error.result.get("checkpoint_saved", False))
         partial["checkpoint_days"] = int(error.result.get("checkpoint_days", 0) or 0)
         return partial
@@ -343,7 +348,9 @@ def run_sync_sent_mode(
         "ok": True,
         "mode": "sync_sent",
         "folder": folder,
-        "total_envelopes_examined": total_examined,
+        "envelopes_examined": int(total_examined or 0),
+        "envelopes_replayed": 0,
+        "total_envelopes_examined": int(total_examined or 0),
         "new_entries_indexed": added,
         "new_count": int(added or 0),
         "new_items": [],
