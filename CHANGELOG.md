@@ -8,6 +8,28 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
 
 ## [Unreleased]
 
+### 2026-12-02 - Mail-Desk: stale Inspect-Cache fail-closed (Issue #171)
+
+#### Fixed
+
+- **Stale `batch-inspected.json` ist keine Skip-Autorität mehr:** `draft` reuse
+  nur Einträge mit eigener normalisierter Message-ID, die nicht im aktuellen
+  `final-location-index.json` stehen, und nur bei `order=oldest`; `newest` und
+  jeder andere Order listen frisch. Ein `read_escalation.status="failed"` bzw.
+  `review_reason="read_escalation_failed"` verwirft den Cache und listet genau
+  einmal neu; ein erneut unsauberer Satz endet `ok=false` /
+  `status="read_escalation_failed"` statt `completed` und erzeugt im
+  Runner/CLI-Envelope `success=false` statt `state=Completed`.
+- **Konsumierter Cache wird aufgeräumt:** Der neue
+  `skills/mail-desk/scripts/core/inspected_cache.py` entfernt nach vollständig
+  erfolgreichem `execute`/`reconcile` ausschließlich Einträge, deren
+  normalisierte Message-ID im erfolgreichen Satz liegt; fremde und ID-lose
+  Einträge bleiben, die Datei wird nur bei leerer `emails`-Liste gelöscht, und
+  Cleanup-Fehler beeinflussen den Batch nicht.
+- Synchronisiert: L1-/L2-System-Map, `references/batch-runner.md`,
+  `references/cli-operations.md`; Regressionen in
+  `tests/test_issue171_stale_inspected_fail_closed.py`.
+
 ### 2026-11-27 - Himalaya v3: list_envelopes mit Ein-Seiten-Semantik
 
 #### Fixed

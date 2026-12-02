@@ -11,6 +11,7 @@ from ..common import atomic_write_json, normalize_message_id, resolve_data_dir, 
 from ..evidence import flush_batch_evidence
 from ..himalaya import verify_in_target_folder
 from ..index import load_final_index, save_final_index_atomic
+from ..inspected_cache import prune_consumed_inspected_cache
 from ..recovery import BatchRecoveryJournal
 from ..completion import completion_report
 from ..synthesis_handoff import collect_synthesis_handoff, empty_synthesis_handoff
@@ -293,6 +294,19 @@ def run_reconcile_mode(
 
     if apply_local:
         _follow_up_runner_progress(dd, completed=not needs_review, repaired=any(row.get("repaired") for row in results), now=now)
+
+    if not needs_review:
+        # Issue #171 (Option B): a completed reconciliation has verified this
+        # consumed set; prune only those cache entries.  Read-only reconcile
+        # still consumes, so the cleanup is independent of ``apply_local``.
+        prune_consumed_inspected_cache(
+            dd,
+            [
+                row.get("message_id", "")
+                for row in results
+                if row.get("recovery_state") == "complete"
+            ],
+        )
 
     if journal and not needs_review:
         journal.set_run_status("completed")

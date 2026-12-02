@@ -554,6 +554,19 @@ JSON-Struktur und Feldregeln sind verbindlich in
 [`log-schema.md`](log-schema.md) definiert (Abschnitt
 `final-location-index.json`).
 
+## Transienter Inspect-Cache (`batch-inspected.json`, Issue #171)
+
+`inspect` schreibt `data/mail-desk/batch-inspected.json`; `draft` darf ihn nur
+als Kandidatenquelle nutzen, wenn jeder Eintrag eine eigene normalisierte
+Message-ID trägt, nicht im aktuellen `final-location-index.json` steht und
+`order=oldest` gilt. Ein nicht-default Order listet frisch. Ein fehlgeschlagener
+Volltext-Read eines Cache-Eintrags verwirft den Cache und listet genau einmal
+neu; bleibt der frische Satz unsauber, endet der Draft `ok=false` /
+`status="read_escalation_failed"` statt `completed`. Ein vollständig
+erfolgreicher `execute`/`reconcile` entfernt konsumierte Einträge über die
+Message-ID, löscht die Datei nur bei leerer `emails`-Liste und lässt fremde oder
+ID-lose Einträge unangetastet; Cleanup-Fehler sind kein Batch-Fehler.
+
 ## Himalaya-Operationsmanifest (`himalaya-op.json`)
 
 Der Himalaya-Client wird ausschließlich über ein JSON-Eingabemanifest

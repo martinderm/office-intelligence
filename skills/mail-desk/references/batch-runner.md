@@ -65,7 +65,7 @@ Unter `data/mail-desk/` gelten folgende Standard-Dateinamen:
 | Dateityp | Standard-Pfad | Modus | Zweck & Lebenszyklus |
 |---|---|---|---|
 | **Inspektions-Anforderung (Input)** | `data/mail-desk/batch-inspect.json` | `inspect` | Temporäres Eingabemanifest zum Vorfiltern; wird bei Erfolg automatisch gelöscht. |
-| **Inspektions-Ergebnis (Output)** | `data/mail-desk/batch-inspected.json` | `inspect` | Standard-Ausgabe mit extrahierten Headern, Previews und Bekanntheitsstatus. |
+| **Inspektions-Ergebnis (Output)** | `data/mail-desk/batch-inspected.json` | `inspect` | `inspect`-Ausgabe; `draft` reuse nur mit Message-ID und `oldest`. |
 | **Entwurf-Anforderung (Input)** | `data/mail-desk/batch-draft.json` | `draft` | Erzeugt einen vollständigen `batch-manifest.json`-Entwurf aus Katalogen. |
 | **Ausführungs-Manifest (Input)** | `data/mail-desk/batch-manifest.json` | `execute` | Temporäres Arbeitsmanifest (Routing, Logging, Evidenz); wird bei Erfolg gelöscht. |
 | **Pipeline-Anforderung (Input)** | `data/mail-desk/batch-pipeline.json` | `pipeline` | Liest/klassifiziert; liefert nur einen Pending-Draft im Ergebnis, keine Batch-Mutation. |

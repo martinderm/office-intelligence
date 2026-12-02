@@ -22,6 +22,7 @@ from ..himalaya import (
     verify_in_target_folder,
 )
 from ..index import load_final_index, save_final_index_atomic
+from ..inspected_cache import prune_consumed_inspected_cache
 from ..progress import BatchProgressTracker
 from ..recovery import BatchRecoveryJournal, cleanup_recovery_temp_files, has_completed_step, stable_batch_id
 from ..sent_indexer import auto_resolve_replies_from_sent
@@ -553,6 +554,17 @@ def _execute_with_journal(
         journal.set_run_status("aborted")
     elif all_succeeded:
         journal.set_run_status("completed")
+        # Issue #171 (Option B): only a fully successful batch consumes cache
+        # entries.  The helper matches by normalized Message-ID, keeps foreign
+        # and ID-less entries and never raises into the batch result.
+        prune_consumed_inspected_cache(
+            dd,
+            [
+                row.get("message_id", "")
+                for row in results
+                if isinstance(row, dict) and row.get("success") is True
+            ],
+        )
         tracker.complete(f"Executed batch of {len(results)} items successfully.")
         try:
             auto_resolve(data_dir=dd, workspace_root=workspace_root)

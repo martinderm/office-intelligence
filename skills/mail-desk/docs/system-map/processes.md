@@ -86,6 +86,15 @@ Definiert in [`references/batch-runner.md`](../../references/batch-runner.md) un
      automatische Verschiebung und ohne Rückfall auf `routing_priority`/Katalogreihenfolge.
    - Bei sonstiger Mehrdeutigkeit verbleibt das Item ohne automatische Verschiebung in `INBOX`.
 4. Berechnet den `review_hash` über alle vorgeschlagenen Aktionen und emittiert das `DraftManifest`.
+5. **Transienter Inspect-Cache (Issue #171):** Ein vorhandenes
+   `data/mail-desk/batch-inspected.json` wird nur bei `order="oldest"` und nur
+   für Einträge mit eigener normalisierter Message-ID wiederverwendet, die nicht
+   im aktuellen `final-location-index.json` stehen; Einträge ohne ID, bereits
+   geroutete Einträge und jeder nicht-default Order führen zu einem frischen
+   INBOX-Listing. Ein `read_escalation.status="failed"` bzw.
+   `review_reason="read_escalation_failed"` verwirft den Cache und listet genau
+   einmal neu; bleibt der frische Satz unsauber, endet der Lauf `ok=false` mit
+   `status="read_escalation_failed"` (Manifest bleibt für Review geschrieben).
 
 ### Phase 2: Review-Gate
 * Ohne einen gültigen, kryptographisch bindenden Receipt mit identischem `review_hash` weigert sich die Folgestufe strikt zu starten.
@@ -106,6 +115,13 @@ Definiert in [`references/batch-runner.md`](../../references/batch-runner.md) un
 4. Schreibt neue Einträge in `data/mail-desk/final-location-index.json` via atomarem Tempfile-Replace.
 5. Nach dem Copy verifiziert die Zielordner-Listung **bounded-eskalierend**: bis zu 4 Versuche mit Backoff 0.3/0.5/1.0/2.0s und einer frischen Himalaya-Listung je Versuch. Erschöpft sich das Budget, bleibt der kanonische Fehler „Target verification failed after copy." byte-identisch und trägt einen Diagnose-Suffix (Versuche, gesehene Envelopes, Kandidaten, `elapsed_ms`); dieselben Fakten gehen als freie Details in `journal.transition(...)`. Kein neuer Kanon-Zustand und kein neuer Result-Schema-Key.
 6. **Delete-Pfad gehärtet:** Bei `action.type: delete` löst `resolve_trash_folder` (v3-Rolle `trash`, v1 `\Trash`, sonst konventioneller Name `Trash`, dann dokumentierter Fallback) den Trash-Ordner **vor** dem Delete über die injizierbare `list_folders`-Dependency auf; Verifikation und `final_folder` nutzen denselben Namen. Scheitert der Katalogabruf, bricht das Item vor jedem Delete und jeder Verifikation ab (Originalursache im Fehlertext). Scheitert das Löschen im `copy_as_move`-Zweig, journalisiert der Lauf `delete_failed` mit `delete_error` und `deleted_from_source: false` und wirft weiter; `source_deleted` entsteht nur nach Erfolg, `copied`/`verified` bleiben resumierbar, und der erfolgreiche Resume-Übergang setzt `deleted_from_source: true`, leert `delete_error` und behält `copied`/`verified`. Ein v3-Move der Move-Operationen ist nativ (`message move -f/-t`), nie Copy+Delete. Die v1-Emulation (Copy+Delete) verweigert auf einem Gmail/JMAP-Account vor jedem Kommando mit `himalaya_move_unsupported`; erkannt werden der String-`backend`, die v1-Tabelle `backend.type` und die einzige Mailbox-Sektion `gmail`/`jmap`/`imap`/`msgraph`/`maildir`/`mbox`/`pimdir` (unbekannt, fehlend oder ambig ⇒ v1-Trip); ein nativer Move ohne autoritative Message-ID bricht mit `himalaya_move_unverified` ab. `mail_desk_move_and_patch` meldet `move_completed` nur für den nativen Move und `copy_completed` nur für den v1-Trip.
+7. **Cache-Consumption (Issue #171, Option B):** Nur ein vollständig
+   erfolgreicher Lauf entfernt konsumierte Einträge aus
+   `batch-inspected.json` (`scripts/core/inspected_cache.py`). Gematcht wird
+   ausschließlich über die normalisierte Message-ID; fremde und ID-lose
+   Einträge bleiben, die Datei wird nur bei leerer `emails`-Liste gelöscht, und
+   ohne Treffer bleibt sie byte-identisch. Cleanup-Fehler werden geschluckt und
+   dürfen den Batch nie fehlschlagen lassen.
 
 ### Phase 4: `verify` ([`scripts/core/modes/verify.py`](../../scripts/core/modes/verify.py))
 1. Fragt die Zielordner via Himalaya ab.
@@ -351,7 +367,10 @@ Implementiert in [`scripts/core/quarantine/quarantine_index.py`](../../scripts/c
 Hinweis (Referenzkorrektur 2026-09-24, FR-19/MD-RC1): dieser Abschnitt beschreibt die
 Quarantäne-Reconciliation; der **Batch-Reconcile-Flow** (Recovery-Journal-Assessment,
 read-only Report + optionaler Repair-Pfad über `scripts/core/modes/reconcile.py`) ist
-separat — siehe die Modul-Zelle „Integrität & Reconcile" in der L2-Karte.
+separat — siehe die Modul-Zelle „Integrität & Reconcile" in der L2-Karte. Ein
+Batch-Reconcile mit vollständig verifiziertem Satz (`status="completed"`) prunt
+nach Issue #171 die konsumierten `batch-inspected.json`-Einträge über dieselbe
+Message-ID-Bindung wie `execute`; ein `recovery_required`-Lauf ändert den Cache nicht.
 
 ---
 

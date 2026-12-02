@@ -170,7 +170,17 @@ class DraftModeTests(unittest.TestCase):
             data_dir.mkdir(parents=True)
             cached = data_dir / "batch-inspected.json"
             cached.write_text(
-                json.dumps({"emails": [{"envelope_id": "known", "is_known": True}, {"envelope_id": "unseen-1"}]}),
+                json.dumps({"emails": [
+                    {
+                        "envelope_id": "known",
+                        "message_id": "known@example.test",
+                        "is_known": True,
+                    },
+                    {
+                        "envelope_id": "unseen-1",
+                        "message_id": "unseen-1@example.test",
+                    },
+                ]}),
                 encoding="utf-8",
             )
             output_path = data_dir / "manifest.json"
@@ -190,7 +200,10 @@ class DraftModeTests(unittest.TestCase):
             fetch.assert_not_called()
             classify.assert_called_once()
             called = classify.call_args
-            self.assertEqual([{"envelope_id": "unseen-1"}], called.args[0])
+            self.assertEqual(
+                [{"envelope_id": "unseen-1", "message_id": "unseen-1@example.test"}],
+                called.args[0],
+            )
             self.assertEqual(data_dir.parent.parent, called.kwargs["workspace_root"])
             self.assertEqual({"sent": []}, called.kwargs["sent_lookup"])
             # Issue #103: the draft path binds the purpose to the reader; the
