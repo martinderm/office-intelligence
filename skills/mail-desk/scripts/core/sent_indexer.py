@@ -1459,6 +1459,7 @@ def _sync_sent_items_impl(
         query_dates = window_dates
 
     envelopes_total = 0
+    envelopes_replayed_total = 0
     truncated_days: list[str] = []
     candidates: list[dict[str, Any]] = []
     failures: list[tuple[str, Exception]] = []
@@ -1488,7 +1489,11 @@ def _sync_sent_items_impl(
                     attempt_mids.add(entry_mid)
                 if eid:
                     attempt_eids.add(eid)
-            date_stats: dict[str, Any] = {"envelopes_examined": 0, "truncated": False}
+            date_stats: dict[str, Any] = {
+                "envelopes_examined": 0,
+                "envelopes_replayed": len(date_candidates),
+                "truncated": False,
+            }
         else:
             try:
                 date_candidates, date_stats = _collect_date_candidates(
@@ -1526,6 +1531,7 @@ def _sync_sent_items_impl(
         candidates.extend(date_candidates)
         accepted_dates.append(date_str)
         envelopes_total += int(date_stats.get("envelopes_examined", 0))
+        envelopes_replayed_total += int(date_stats.get("envelopes_replayed", 0))
         if date_stats.get("truncated"):
             truncated_days.append(date_str)
 
@@ -1560,6 +1566,8 @@ def _sync_sent_items_impl(
             {
                 "date_windows_synced": len(accepted_dates) + len(failures),
                 "envelopes_examined": envelopes_total,
+                "envelopes_replayed": envelopes_replayed_total,
+                "total_envelopes_examined": envelopes_total + envelopes_replayed_total,
                 "new_entries_indexed": 0,
                 "new_count": 0,
                 "new_items": [],
@@ -1671,6 +1679,8 @@ def _sync_sent_items_impl(
     result = {
         "date_windows_synced": len(accepted_dates),
         "envelopes_examined": envelopes_total,
+        "envelopes_replayed": envelopes_replayed_total,
+        "total_envelopes_examined": envelopes_total + envelopes_replayed_total,
         "new_entries_indexed": len(new_items),
         "new_count": len(new_items),
         "new_items": new_items,

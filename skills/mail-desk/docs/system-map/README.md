@@ -12,7 +12,9 @@ bleibt Default). `scripts/mail_desk_batch_runner.py::_scan_unprocessed_emails()`
 `scripts/core/himalaya.py::_details_from_v3_view()` extrahiert bei leerem/Whitespace-`text`
 über `_V3HtmlTextExtractor` (`html.parser`) einen bereinigten `preview`-Text aus `html`;
 `scripts/core/classifier.py::classify_email()` liefert ein auf 600 Zeichen begrenztes
-`preview`-Feld im Manifest-Item. `scripts/mail_desk_batch_cli.py` ergänzt `--order`
+`preview`-Feld im Manifest-Item. Ein erfolgreicher Full-Read füllt ein leeres Preview
+aus dem bereits begrenzten Full-Read-Preview; die 600-Zeichen-Grenze bleibt erhalten.
+`scripts/mail_desk_batch_cli.py` ergänzt `--order`
 (`oldest`|`newest`, Default `oldest`) und reicht es in `_build_args()` weiter.
 
 **Issue #171 (stale `batch-inspected.json` fail-closed):**
@@ -830,7 +832,9 @@ schneidet ab und leitet in eine Datei um). Der Katalog-Feld-Inspekt per rohem
   Summary-Envelope (Exit-Code, Zustand, Review-Hash, draft-/execute-Zähler).
   `--reconcile` wird korrekt ohne `--input` durchgereicht (reconcile liest das
   Recovery-Journal); `--account` optional (Default: Workspace-Backend-Binding,
-  kein Workspace-Literal); `--keep N` prunt die ältesten Envelope-/Progress-Paare.
+  kein Workspace-Literal); `--keep N` prunt die ältesten Envelope-/Progress-Paare;
+  der aktive Envelope und die aktive Progress-Datei des laufenden Aufrufs bleiben
+  immer erhalten (parallele Same-Mode-Läufe können sich weiterhin gegenseitig prunen).
 - **`catalog_inspect.py` (read-only):** Feld-Inspektion der drei
   Workspace-Kataloge als kanonischer Envelope; `--id` respektiert `--fields`
   (bounded Output); Fehler (fehlende Datei, defektes JSON, unbekannte Payload)
@@ -1017,7 +1021,9 @@ die Watermark-Lücke still nicht auf, schluckte Per-Datum-Fehler als
   Fehler propagieren fail-closed (RuntimeError mit Datum-Kontext, nie still
   `ok`); page-full-Daten als `truncated_days` geflaggt statt still gekappt.
 - **MD-SE2:** Telemetrie getrennt (`date_windows_synced` vs.
-  `envelopes_examined`), `total_envelopes_examined` korrekt befüllt.
+  `envelopes_examined`), `total_envelopes_examined` korrekt befüllt;
+  Checkpoint-Replays sind additiv `envelopes_replayed`, `total_envelopes_examined`
+  ist `envelopes_examined + envelopes_replayed`.
 - **MD-A5:** `_full_read_failure` trägt
   `review_reason: "read_escalation_failed"`.
 
