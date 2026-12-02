@@ -182,7 +182,9 @@ Konsument weiterbetrieben werden muss; nie für neue Aufrufer.
    Workspace-Backend-Datei. `--keep N` (Default 10, Minimum 1) steuert die
    Persistenz-Hygiene: pro Dateimuster bleiben nur die neuesten N
    Envelope-/Progress-Dateien in `tmp/mail-batch/` erhalten.
-   `reconcile` ist ohne Zusatzflag **read-only**. `--apply` ist nur mit
+   `reconcile` ist ohne Zusatzflag **mailbox-read-only**; ein abgeschlossener
+   Lauf darf konsumierte Einträge aus dem lokalen `batch-inspected.json`
+   entfernen. `--apply` ist nur mit
    `reconcile` zulässig, setzt `apply_local_repairs: true` und erzeugt eine
    explizite CLI-Approval-Receipt (`state: "approved"`, `reviewed_at`,
    `reviewed_by`); `--approved-by <NAME>` überschreibt den Reviewer (Default
@@ -553,6 +555,28 @@ damit die Shell nichts expandiert.
 JSON-Struktur und Feldregeln sind verbindlich in
 [`log-schema.md`](log-schema.md) definiert (Abschnitt
 `final-location-index.json`).
+
+## Transienter Inspect-Cache (`batch-inspected.json`, Issue #171)
+
+`inspect` schreibt `data/mail-desk/batch-inspected.json`; `draft` darf ihn nur
+als Kandidatenquelle nutzen, wenn jeder Eintrag eine eigene normalisierte
+Message-ID trägt, nicht im aktuellen `final-location-index.json` steht,
+`order=oldest` und `skip_known=true` gelten. Ein nicht-default Order oder
+`skip_known=false` listet frisch; der frische Scan darf bekannte Mails dann
+gemäß Flag liefern. Ein fehlgeschlagener Volltext-Read eines Cache-Eintrags
+verwirft den Cache und listet genau einmal neu; bleibt der frische Satz
+unsauber, endet der Draft `ok=false` / `status="read_escalation_failed"` statt
+`completed`. Ein vollständig erfolgreicher `execute`/`reconcile` entfernt
+konsumierte Einträge über die Message-ID, löscht die Datei nur bei leerer
+`emails`-Liste und lässt fremde oder ID-lose Einträge unangetastet;
+Cleanup-Fehler sind kein Batch-Fehler.
+
+Der Cleanup von `execute`/`reconcile` betrifft ausschließlich den Standardpfad
+`data/mail-desk/batch-inspected.json`. Ein per Config gesetztes
+`inspected_file` wird bei einem Failed-Read im Draft verworfen, aber von
+`execute`/`reconcile` nicht geprunt und muss vom Aufrufer verwaltet werden.
+Ein abgeschlossener Read-only-Reconcile ist nur für die **Mailbox** read-only;
+er darf konsumierte Einträge aus dem lokalen `batch-inspected.json` entfernen.
 
 ## Himalaya-Operationsmanifest (`himalaya-op.json`)
 

@@ -59,6 +59,31 @@ def _data_dir(temporary: str) -> Path:
     return data_dir
 
 
+def _fake_full_read(
+    envelope_id: object,
+    *_args: object,
+    **kwargs: object,
+) -> dict[str, object]:
+    """Return one readable full-body view for the barrier fixtures.
+
+    These tests exercise the injection barrier and the cached-preview path, not
+    an unreachable mailbox.  A deterministic successful full read keeps the
+    fixture independent of the fail-closed read-failure contract.
+    """
+    fallback = kwargs.get("fallback_envelope")
+    fallback = fallback if isinstance(fallback, dict) else {}
+    details = dict(fallback)
+    details.update(
+        {
+            "envelope_id": str(envelope_id),
+            "preview": str(fallback.get("preview", "")),
+            "error": None,
+            "read_level": "full_body",
+        }
+    )
+    return details
+
+
 def _run_draft(data_dir: Path, emails: list[dict[str, object]], **overrides: object) -> dict[str, object]:
     config: dict[str, object] = {
         "count": max(len(emails), 1),
@@ -68,7 +93,10 @@ def _run_draft(data_dir: Path, emails: list[dict[str, object]], **overrides: obj
     return draft_mode.run_draft_mode(
         config,
         data_dir=data_dir,
-        dependencies={"get_unprocessed_emails": lambda **kwargs: (emails, 0)},
+        dependencies={
+            "get_single_email_details": _fake_full_read,
+            "get_unprocessed_emails": lambda **kwargs: (emails, 0),
+        },
     )
 
 

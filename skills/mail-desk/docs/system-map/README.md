@@ -15,6 +15,24 @@ bleibt Default). `scripts/mail_desk_batch_runner.py::_scan_unprocessed_emails()`
 `preview`-Feld im Manifest-Item. `scripts/mail_desk_batch_cli.py` ergänzt `--order`
 (`oldest`|`newest`, Default `oldest`) und reicht es in `_build_args()` weiter.
 
+**Issue #171 (stale `batch-inspected.json` fail-closed):**
+`scripts/core/modes/draft.py` verwendet den Inspect-Cache nur noch für Einträge
+mit eigener normalisierter Message-ID, die nicht im aktuellen
+`final-location-index.json` stehen, und nur bei `order="oldest"` +
+`skip_known=true`; ein nicht-default Order oder `skip_known=false` listet
+frisch (der frische Scan liefert bekannte Mails dann gemäß Flag).
+`read_escalation.status="failed"` bzw.
+`review_reason="read_escalation_failed"` verwirft den Cache und listet genau
+einmal neu; ein erneut unsauberer Satz endet `ok=false` /
+`status="read_escalation_failed"` statt `completed`. Der neue
+`scripts/core/inspected_cache.py` prunt nach vollständig erfolgreichem
+`execute`/`reconcile` nur konsumierte Einträge per normalisierter Message-ID,
+löscht die Datei nur bei leerer `emails`-Liste und lässt fremde/ID-lose
+Einträge sowie Cleanup-Fehler unverändert. Ein abgeschlossener
+Read-only-Reconcile ist nur für die Mailbox read-only und darf den lokalen
+Cache prunen; der Cleanup betrifft den Standardpfad, ein per Config gesetztes
+`inspected_file` verwaltet der Aufrufer.
+
 **Issue #141 (Reply-Routing-Invariante & Gmail-Äquivalenz):**
 `SKILL.md` verankert die Pflicht-Invariante, dass Mails mit `needs_reply=true` in
 `INBOX` (`review_required: true`) verbleiben, bis verifizierbare Antwort-Evidenz

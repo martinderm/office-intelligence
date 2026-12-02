@@ -1065,8 +1065,11 @@ def run_draft_mode(
                     "draft_manifest": draft_manifest,
                     "get_unprocessed_emails": get_unprocessed_emails,
                     "get_single_email_details": get_single_email_details,
+                    "load_final_index": load_final_index,
                     "load_sent_index": load_sent_index,
+                    "normalize_message_id": normalize_message_id,
                     "resolve_data_dir": resolve_data_dir,
+                    "resolve_final_index_path": resolve_final_index_path,
                 },
             )
     _ensure_transport_not_blocked(stats)
