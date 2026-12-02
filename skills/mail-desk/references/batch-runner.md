@@ -73,7 +73,7 @@ Unter `data/mail-desk/` gelten folgende Standard-Dateinamen:
 | **Verifikations-Anforderung (Input)** | `data/mail-desk/batch-verify.json` | `verify` | Message-IDs/Batch-Files zur Konsistenzprüfung (Index, Log, Evidenz, Ordner). |
 | **Such-Anforderung (Input)** | `data/mail-desk/batch-search.json` | `search` | Suchauftrag nach Text oder Message-IDs über mehrere Ordner. |
 | **Falllösungs-Anforderung (Input)** | `data/mail-desk/batch-resolve.json` | `resolve` | Schließt und archiviert offene Fälle aus `replies-needed.jsonl`/`pending-review.jsonl`. |
-| **Recovery-Anforderung (Input)** | `data/mail-desk/batch-reconcile.json` | `reconcile` | First-class Wiederanlauf-Bericht; standardmäßig read-only. |
+| **Recovery-Anforderung (Input)** | `data/mail-desk/batch-reconcile.json` | `reconcile` | Wiederanlauf-Bericht; mailbox-read-only; abgeschlossener Lauf entfernt konsumierte `batch-inspected.json`-Einträge. |
 | **Dossier-Anforderung (Input)** | `data/mail-desk/batch-dossier-request.json` | `dossier` | Mailbox-read-only Auswahl eines routingfähigen Projekts; Eingabe bleibt zur Review. |
 | **Dossier-Ergebnis (Output)** | `data/mail-desk/batch-dossier.json` | `dossier` | Lokale, reviewbare Ausgabe eines katalogbasierten `inspect`-Folgeauftrags; keine Mailbox-Aktion. |
 | **Dossier-Apply-Anforderung (Input)** | `data/mail-desk/batch-dossier-apply.json` | `dossier_apply` | Menschlich freigegebener, hash-gebundener Execute-Request für genau ein Projekt; bleibt Approval-Receipt. |
@@ -1242,12 +1242,13 @@ implizit), strikt klassifiziert, sonst fail-closed. Recovery:
 ## Modus: `reconcile` (Recovery-Bericht & lokale Reparatur)
 
 `reconcile` liest das `batch-recovery-journal.json` des neuesten unterbrochenen
-Laufs und ist strikt **read-only**. `apply_local_repairs` schreibt nur lokale
-Index-/Log-/Evidence-Records und mutiert nie die Mailbox; es verlangt
-Approval-Receipt (`approval.state: approved`) und frische Ziel-Verifikation
-(`check_folders: true`), sonst `approval_required`/`verification_required` ohne Write.
+Laufs und ist strikt **mailbox-read-only**; abgeschlossener Lauf entfernt
+konsumierte `batch-inspected.json`-Einträge. `apply_local_repairs`
+schreibt nur lokale Index-/Log-/Evidence-Records, nie die Mailbox; Gates:
+`approval.state: approved` und frische Ziel-Verifikation (`check_folders:
+true`), sonst `approval_required`/`verification_required` ohne Write.
 
-**CLI-Opt-in:** `--reconcile` allein bleibt read-only ohne Approval. `--apply` gilt
+**CLI-Opt-in:** `--reconcile` allein bleibt mailbox-read-only ohne Approval. `--apply` gilt
 nur mit `--reconcile`, setzt `apply_local_repairs: true` und erzeugt die explizite
 CLI-Approval-Receipt (`state: "approved"`, `reviewed_at`, `reviewed_by`, Default
 `cli-operator`); `--apply` ohne `--reconcile` und `--approved-by` ohne `--apply`
@@ -1290,8 +1291,8 @@ erfunden, der Write ist atomar, read-only `reconcile` berührt sie nicht.
 ### Recovery-Fall: „Target verification failed after copy"
 
 Meldet ein Lauf nach dem Copy „Target verification failed after copy", ist die
-Mailbox-Kopie dennoch erfolgt. Die read-only Diagnose (`reconcile` ohne
-`apply_local_repairs`) zeigt dann `journal_phase: "partial"`, `folder_verified:
+Mailbox-Kopie dennoch erfolgt. Die mailbox-read-only Diagnose (`reconcile` ohne
+`apply_local_repairs`) zeigt `journal_phase: "partial"`, `folder_verified:
 true`, `current_envelope_id: "<neu>"`, `in_index: false` und
 `recovery_state: "needs_local_repair"`. Der korrekte Abschluss ist genau die
 **lokale** Reparatur; eine erneute Mailbox-Aktion ist falsch.

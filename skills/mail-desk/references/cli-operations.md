@@ -182,7 +182,9 @@ Konsument weiterbetrieben werden muss; nie für neue Aufrufer.
    Workspace-Backend-Datei. `--keep N` (Default 10, Minimum 1) steuert die
    Persistenz-Hygiene: pro Dateimuster bleiben nur die neuesten N
    Envelope-/Progress-Dateien in `tmp/mail-batch/` erhalten.
-   `reconcile` ist ohne Zusatzflag **read-only**. `--apply` ist nur mit
+   `reconcile` ist ohne Zusatzflag **mailbox-read-only**; ein abgeschlossener
+   Lauf darf konsumierte Einträge aus dem lokalen `batch-inspected.json`
+   entfernen. `--apply` ist nur mit
    `reconcile` zulässig, setzt `apply_local_repairs: true` und erzeugt eine
    explizite CLI-Approval-Receipt (`state: "approved"`, `reviewed_at`,
    `reviewed_by`); `--approved-by <NAME>` überschreibt den Reviewer (Default
