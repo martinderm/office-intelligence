@@ -1,5 +1,8 @@
 # Office Intelligence — Paket System Map
 
+Mail-Desk `scripts/diagnose_v3_list.py` is a one-attempt envelope-list diagnostic:
+only `--live` starts a mailbox process; output is redacted and there is no retry.
+
 The diagnosis-only capture additionally rejects non-UTF-8 request text and linked
 diagnostic output directories before its one-shot attempt. The focused guard
 frame passed 72 tests, zero skips; the final full-suite and HEAD/tree review
