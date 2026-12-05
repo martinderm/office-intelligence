@@ -1,5 +1,8 @@
 # Mail-Desk — Subsystem System Map
 
+`scripts/diagnose_v3_list.py` is a one-attempt envelope-list diagnostic: only
+`--live` starts a mailbox process; output is redacted and there is no retry.
+
 **Issue #161 Lane 1a (`full_inventory`-Reduktion, Message-ID-Dedupe, Preview, `--order`):**
 `scripts/core/modes/draft.py::_bind_full_read_export()` überspringt bei `full_body=True`
 die zweite `full_inventory`-Export-Ausführung (`inspect_attachments=False`) und übernimmt
