@@ -72,13 +72,12 @@ Use this adapter only for workspaces that access mail through a mailbox-specific
   begrenzten Werte `details["himalaya_error_code"]`/`details["himalaya_error_message"]`
   plus `details["exit_code"]` (unter v3 bei jedem Non-Zero-Exit gesetzt, auch bei
   ungültigem stdout). `_parse_v3_stdout_error` prüft neben `code`/`error` auch
-  ein Top-Level-`message` sowie das erste nicht-leere `str`- oder
+  ein verschachteltes `error: {type, message}`, ein Top-Level-`message` sowie das erste nicht-leere `str`- oder
   `dict`-Element (`code`/`error`/`message`) in `errors`. Exception-Meldung und
   Transient-Klassifikation nutzen dann `code: error`; stderr bleibt der
   Fallback, und falls nach `stderr` + JSON-Parsing weiterhin kein Fehlertext
-  vorliegt, greift unter v3 für reines Nicht-JSON-`stdout` ein Fallback auf
-  begrenzten, kollabierten `stdout` (vor dem Dekodieren auf 64 KiB begrenzt)
-  oder sonst `exit code <N>`, sodass `"Himalaya failed: "` nie leer endet.
+  vorliegt, greift unter v3 `exit code <N>`, sodass `"Himalaya failed: "` nie leer endet.
+  Unstrukturiertes stdout wird nicht übernommen.
   Ungültiges, übergroßes oder nicht-objektförmiges/nicht-passendes JSON auf
   `stdout` wird ignoriert (fällt auf `exit code <N>` zurück); rohes
   stdout/stderr, `sources`/`backtrace`, Mail- und Konfigurationsinhalt werden
@@ -110,7 +109,10 @@ Use this adapter only for workspaces that access mail through a mailbox-specific
 - **Timeout-Details:** `himalaya_timeout` trägt `timeout_seconds` (der
   konfigurierte Timeout des Aufrufs), `duration_ms` und die Längen
   `stdout_chars`/`stderr_chars` der Partial-Pipes (`None` zählt als 0). Kein
-  Partial-Inhalt wird gespeichert; Retry-Verhalten und der Vorrang von
+  Partial-Rohinhalt wird gespeichert. Ein vollständiges v3-Fehlerobjekt auf
+  Partial-stdout liefert zusätzlich dieselben begrenzten Fehlerdetails und eine
+  begrenzte Meldung; unvollständiges JSON bleibt allein über Längen sichtbar.
+  Retry-Verhalten und der Vorrang von
   `stats.blocked_error` bleiben unverändert.
 
 - `scripts/mail_desk_himalaya_client.py` performs Himalaya/IMAP listing, reading, read-only RFC-822 MIME attachment inspection, copying, moving, deleting, searching, and folder checks with structured JSON envelopes and automatic socket/TLS-10054 error handling.
@@ -185,6 +187,11 @@ not a write), its producing profile proves v3, and the refusal then escapes ever
 serial and threaded sweep path instead of ending as an empty result.
 
 #### v3 JSON boundary (live schema object and accepted array)
+
+On non-zero exit, v3 JSON stdout may also contain an error object such as
+`{"error":{"type":"account","message":"not found"}}`. Only its bounded
+`type` and `message` are extracted; raw stdout is not exposed. The same applies
+to a complete error object in timeout partial stdout.
 
 The installed v3.0.0 binary is authoritative for its **live** output: on
 2026-11-27 a read-only `himalaya envelope list --json -m INBOX -s 5` returned

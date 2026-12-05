@@ -310,7 +310,7 @@ class V3StdoutErrorPropagationTests(unittest.TestCase):
                 himalaya.run_himalaya(["folder", "list"])
         self.assertIn("plain error from v3", str(raised.exception))
 
-    def test_plain_non_json_stdout_with_empty_stderr_propagates_collapsed_stdout(self) -> None:
+    def test_plain_non_json_stdout_with_empty_stderr_is_not_exposed(self) -> None:
         transport = _ScriptedFailureTransport(
             stdout="  plain   error\n  from   stdout  ",
             stderr="",
@@ -318,7 +318,7 @@ class V3StdoutErrorPropagationTests(unittest.TestCase):
         with patched_himalaya(transport):
             with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
                 himalaya.run_himalaya(["folder", "list"])
-        self.assertEqual("Himalaya failed: plain error from stdout", str(raised.exception))
+        self.assertEqual("Himalaya failed: exit code 1", str(raised.exception))
 
     def test_completely_empty_stdout_and_stderr_falls_back_to_exit_code(self) -> None:
         transport = _ScriptedFailureTransport(stdout="", stderr="", exit_code=42)

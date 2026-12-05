@@ -217,7 +217,7 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    dem aufgelösten Pfad. Ein Non-Zero-v3-Kind liefert seinen JSON-Fehler auf
    stdout; der Adapter speichert nur begrenzte `himalaya_error_code`/
    `himalaya_error_message` (max. 500 Zeichen) plus `exit_code` (bei jedem
-   v3-Non-Zero-Exit) und nutzt `code: error` für Meldung und
+   v3-Non-Zero-Exit), auch bei `error: {type, message}`, und nutzt diese für Meldung und
    Transient-Klassifikation, sonst stderr; v3 Exit Code `3` mit nicht-leerer
    `errors`-Liste wirft fail-closed `himalaya_partial_listing_error`
    (`exit_code: 3`, Zähler, max. 10 bereinigte `listing_errors` ohne
@@ -260,7 +260,7 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    und inkompatibles JSON fail-closed bleiben. `mail_desk_himalaya_client --input`
    (`execute_manifest`) weist leere, widersprüchliche (`operations` + `items`)
    oder fehlerhafte Manifeste (inkl. Singular `operation`) fail-closed ab und
-   behält die Eingabedatei auf der Platte. Der v3-Fehlerkanal (`_parse_v3_stdout_error` + `run_himalaya`) wertet neben `code`/`error` auch `message` und `errors`-Listen aus und fällt bei leerem `stderr`/JSON auf begrenzten `stdout` oder `exit code <N>` zurück. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
+   behält die Eingabedatei auf der Platte. Der v3-Fehlerkanal (`_parse_v3_stdout_error` + `run_himalaya`) wertet neben `code`/`error` auch `message`, verschachtelte `error.type`/`error.message` und `errors`-Listen aus und fällt bei leerem `stderr`/JSON auf `exit code <N>` zurück; vollständige Fehlerobjekte in Timeout-Partial-stdout werden ebenfalls begrenzt ausgewertet. Der v3-Read bildet das typisierte `headers`-Objekt ab (inkl. `cc`/
    `references`), v3-Suchwerte werden pimdir-konform gequotet (`subject:"…"`), und
    der v1-CRLF-Kompensator des stdin-APPEND entfällt unter v3. Der Adapter ist
    hermetisch getestet, ohne Live-Mailbox-Nachweis.
