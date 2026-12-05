@@ -142,7 +142,7 @@ Der Mail-Desk repariert Diskrepanzen **niemals still oder automatisch**:
 ## 5. Subprozess-Isolation & Netzwerk-Grenzen
 
 * **Kein interaktiver Setup-Wizard:** Fehlt `config.toml`, wirft `resolve_himalaya_invocation()` sofort `HimalayaInvocationError("himalaya_config_missing")`. Ein interaktives Blockieren des Prozesses ist ausgeschlossen.
-* **Timeout-Abbruch:** Hängt die IMAP-Verbindung, greift der Subprozess-Timeout. Ein Timeout führt zu `himalaya_timeout` und wird **nicht** wiederholt (kein Retry-Loop bei hängenden Prozessen). Die Details tragen `timeout_seconds`, `duration_ms`, `stdout_chars` und `stderr_chars` der Partial-Pipes (`None` = 0); kein Partial-Inhalt wird gespeichert.
+* **Timeout-Abbruch:** Hängt die IMAP-Verbindung, greift der Subprozess-Timeout. Ein Timeout führt zu `himalaya_timeout` und wird **nicht** wiederholt (kein Retry-Loop bei hängenden Prozessen). Die Details tragen `timeout_seconds`, `duration_ms`, `stdout_chars` und `stderr_chars` der Partial-Pipes (`None` = 0); vollständige v3-Fehlerobjekte auf Partial-stdout ergänzen begrenzte Fehlerdetails, keinen Rohinhalt.
 * **Versionsprofil-Gate:** Vor dem ersten Mailbox-Kommando läuft genau eine `himalaya --version`-Probe (kein `-c`/Account/Mailbox, kurzer Timeout, nicht in `TransportStats`). Nur `1.2.x` (v1) und `3.x` (v3) sind unterstützt; unbekannte/fehlende/nicht startbare Versionen stoppen fail-closed (`himalaya_version_unsupported`/`himalaya_unavailable`). Die v3-argv/JSON-Grenze und das Expunge-Limit stehen in §47; der Adapter ist hermetisch getestet, **ohne Live-Mailbox-Nachweis** (die v3-Feldwerte sind externe read-only Referenzevidenz).
 
 ### 5.1 Gebundene Draft-Diagnose (Issue #19, opt-in, Default aus)

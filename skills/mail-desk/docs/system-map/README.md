@@ -3267,7 +3267,8 @@ plus `envelopes`/`mailboxes`) wirft der Adapter fail-closed
 `listing_errors` ohne Mail-Inhalte) und verbucht in `TransportStats`;
 kaputtes Exit 3 bleibt `himalaya_command_failed` mit `exit_code: 3`.
 `himalaya_timeout` trägt `timeout_seconds`, `duration_ms`, `stdout_chars` und
-`stderr_chars` (kein Partial-Inhalt).
+`stderr_chars`; ein vollständiges v3-Fehlerobjekt in Partial-stdout liefert
+zusätzlich begrenzte Fehlerdetails, aber keinen Partial-Rohinhalt.
 
 **Zentrale Abbildung:** `translate_v3_arguments` erzeugt aus derselben logischen
 (v1-förmigen) Anfrage die dokumentierte v3-argv: `mailbox list`;
@@ -3409,7 +3410,7 @@ geleerten `delete_error`.
 `tests/test_issue159_v3_native_move.py`, `tests/test_issue160_v3_verify_msgid.py` —
 hermetisch über beide Transportschienen (`subprocess.run`, `_POPEN`); die
 Ablösung des Hint-Patches durch die echte Probe, der profilabhängige
-`-c`-Token, der begrenzte v3-stdout-Fehlerkanal (inkl. `message`/`errors`-Auswertung und `stdout`/`exit code <N>`-Fallback), die Timeout-Längen und die
+`-c`-Token, der begrenzte v3-stdout-Fehlerkanal (inkl. `error.type`/`error.message`, `message`/`errors`-Auswertung und `exit code <N>`-Fallback), die Timeout-Längen und die
 echten Header-/Flag-/Payload-Formen sind Teil der Evidenz.
 
 **Vertrag:** [`references/backends/himalaya.md`](../../references/backends/himalaya.md#version-profile-and-command-matrix-12x--3x),

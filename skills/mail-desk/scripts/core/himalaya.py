@@ -669,22 +669,6 @@ def _load_bounded_v3_stdout_json(stream: bytes | str | None) -> dict[str, Any] |
     return payload if isinstance(payload, dict) else None
 
 
-def _bounded_plain_v3_stdout(stream: bytes | str | None) -> str:
-    """Return bounded collapsed non-JSON stdout for v3 error fallback, else empty."""
-    if isinstance(stream, bytes):
-        raw = stream
-    elif isinstance(stream, str):
-        raw = stream.encode("utf-8", errors="replace")
-    else:
-        return ""
-    collapsed = _collapse_bounded_text(
-        _decode_process_stream(raw[:_V3_ERROR_STDOUT_LIMIT_BYTES])
-    )
-    if not collapsed or collapsed.startswith("{") or collapsed.startswith("["):
-        return ""
-    return collapsed
-
-
 def _parse_v3_stdout_error(stream: bytes | str | None) -> tuple[str, str] | None:
     """Parse the bounded v3 non-zero error object from child stdout.
 
@@ -692,7 +676,8 @@ def _parse_v3_stdout_error(stream: bytes | str | None) -> tuple[str, str] | None
     leaves stderr empty.  At most 64 KiB of the UTF-8 byte representation are
     sliced before decoding (the payload path may hand over bytes; text is encoded
     with replacement first), so the bound applies to bytes for both stream kinds.
-    Anything invalid, oversized, non-object or without a string ``code``/``error``
+    A nested ``error`` object contributes only its ``type`` and ``message``.
+    Anything invalid, oversized, non-object or without recognized error strings
     is ignored so the caller keeps the stderr fallback; a pathological nesting
     depth (``RecursionError`` from the JSON scanner) is ignored the same way.
     Only ``code``/``error`` survive, whitespace-collapsed and bounded;
@@ -701,6 +686,11 @@ def _parse_v3_stdout_error(stream: bytes | str | None) -> tuple[str, str] | None
     payload = _load_bounded_v3_stdout_json(stream)
     if payload is None:
         return None
+    nested = payload.get("error")
+    if isinstance(nested, dict):
+        code = _collapse_bounded_text(nested.get("type"))
+        message = _collapse_bounded_text(nested.get("message"))
+        return (code, message) if code or message else None
     code = _collapse_bounded_text(payload.get("code"))
     message = _collapse_bounded_text(payload.get("error")) or _collapse_bounded_text(
         payload.get("message")
@@ -1933,10 +1923,7 @@ def run_himalaya(
                             failure_details["himalaya_error_message"] = v3_message
                         err_msg = ": ".join(part for part in (v3_code, v3_message) if part)
                     if not err_msg:
-                        err_msg = (
-                            _bounded_plain_v3_stdout(res.stdout)
-                            or f"exit code {res.returncode}"
-                        )
+                        err_msg = f"exit code {res.returncode}"
                 # Check for transient connection errors
                 if _is_transient_himalaya_error(err_msg):
                     if stats is not None and stats.record_error(
@@ -1996,15 +1983,25 @@ def run_himalaya(
                 envelope_id=envelope_id,
             ):
                 raise stats.blocked_error(command_class) from te
+            timeout_details: dict[str, Any] = {
+                "timeout_seconds": timeout,
+                "duration_ms": duration_ms,
+                "stdout_chars": len(_decode_process_stream(te.stdout)),
+                "stderr_chars": len(_decode_process_stream(te.stderr)),
+            }
+            timeout_message = "Himalaya timed out; refusing to retry the mailbox command."
+            v3_error = _parse_v3_stdout_error(te.stdout) if profile_name == PROFILE_V3 else None
+            if v3_error is not None:
+                v3_code, v3_message = v3_error
+                if v3_code:
+                    timeout_details["himalaya_error_code"] = v3_code
+                if v3_message:
+                    timeout_details["himalaya_error_message"] = v3_message
+                timeout_message += " " + ": ".join(part for part in v3_error if part)
             raise HimalayaInvocationError(
                 "himalaya_timeout",
-                "Himalaya timed out; refusing to retry the mailbox command.",
-                {
-                    "timeout_seconds": timeout,
-                    "duration_ms": duration_ms,
-                    "stdout_chars": len(_decode_process_stream(te.stdout)),
-                    "stderr_chars": len(_decode_process_stream(te.stderr)),
-                },
+                timeout_message,
+                timeout_details,
             ) from te
         except BrokenPipeError as bp:
             duration_ms = int((time.monotonic() - started) * 1000)

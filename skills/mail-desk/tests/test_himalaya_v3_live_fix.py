@@ -204,6 +204,22 @@ class NativeConfigTokenTests(unittest.TestCase):
 class V3ErrorChannelTests(unittest.TestCase):
     """v3 writes its structured error on stdout; v1 stays stderr-only."""
 
+    def test_nested_v3_stdout_error_is_bounded_and_excludes_other_fields(self) -> None:
+        transport = _ScriptedFailureTransport(
+            stdout=json.dumps({"error": {"type": " account ", "message": "E" * 800,
+                                         "body": "PRIVATE"}, "body": "PRIVATE"}),
+            stderr="",
+        )
+        with patched_himalaya(transport):
+            with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                himalaya.run_himalaya(["folder", "list"])
+        error = raised.exception
+        self.assertEqual("himalaya_command_failed", error.reason_code)
+        self.assertEqual("account", error.details["himalaya_error_code"])
+        self.assertEqual("E" * 500, error.details["himalaya_error_message"])
+        self.assertIn("account: " + "E" * 500, str(error))
+        self.assertNotIn("PRIVATE", str(error) + json.dumps(error.details))
+
     def test_v3_stdout_error_object_becomes_bounded_details(self) -> None:
         transport = _ScriptedFailureTransport(stdout=ACCOUNT_MISSING_STDOUT, stderr="")
         with patched_himalaya(transport):
@@ -370,6 +386,23 @@ class V3ErrorChannelTests(unittest.TestCase):
 class TimeoutDetailTests(unittest.TestCase):
     """``himalaya_timeout`` distinguishes no output from partial output."""
 
+    def test_v3_timeout_extracts_complete_bounded_error_from_partial_stdout(self) -> None:
+        stdout = json.dumps({"error": {"type": "account", "message": "E" * 800},
+                             "body": "PRIVATE"}).encode()
+        transport = _TimeoutTransport(partial_stdout=stdout, partial_stderr=b"SECRET")
+        with patched_himalaya(transport):
+            with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                himalaya.run_himalaya(["folder", "list"], timeout=17)
+        error = raised.exception
+        self.assertEqual("himalaya_timeout", error.reason_code)
+        self.assertEqual(len(stdout), error.details["stdout_chars"])
+        self.assertEqual(6, error.details["stderr_chars"])
+        self.assertEqual("account", error.details["himalaya_error_code"])
+        self.assertEqual("E" * 500, error.details["himalaya_error_message"])
+        self.assertIn("account", str(error))
+        self.assertNotIn("PRIVATE", str(error) + json.dumps(error.details))
+        self.assertNotIn("SECRET", str(error) + json.dumps(error.details))
+
     def test_timeout_reports_timeout_duration_and_partial_lengths(self) -> None:
         transport = _TimeoutTransport(
             partial_stdout="partial-out", partial_stderr="partial-err"
@@ -407,6 +440,17 @@ class TimeoutDetailTests(unittest.TestCase):
         self.assertEqual(9, details["timeout_seconds"])
         self.assertEqual(0, details["stdout_chars"])
         self.assertEqual(0, details["stderr_chars"])
+
+    def test_v3_timeout_rejects_incomplete_json_without_leaking_it(self) -> None:
+        partial = b'{"error":{"type":"secret","message":"'
+        transport = _TimeoutTransport(partial_stdout=partial)
+        with patched_himalaya(transport):
+            with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                himalaya.run_himalaya(["folder", "list"])
+        error = raised.exception
+        self.assertEqual(len(partial), error.details["stdout_chars"])
+        self.assertNotIn("himalaya_error_code", error.details)
+        self.assertNotIn("secret", str(error) + json.dumps(error.details))
 
     def test_timeout_lengths_use_the_decoded_text_for_byte_pipes(self) -> None:
         transport = _TimeoutTransport(
