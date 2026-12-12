@@ -2029,7 +2029,12 @@ class TestIssue185CalendarVtimezoneAndUtcSerialization(unittest.TestCase):
         self._assert_yearly_rule_matches_zoneinfo(daylight_block, "Australia/Sydney", 2027, 2037)
 
     def test_recurring_casablanca_fallback_emits_bounded_explicit_observances(self) -> None:
-        """F2/F3: intra-year shifts (Ramadan) use the explicit five-year fallback window."""
+        """F2/F3: intra-year shifts (Ramadan) use the exact five-year 2027..2031 fallback window.
+
+        The DTSTART years of the emitted observances are pinned to the complete
+        set ``{2027, 2028, 2029, 2030, 2031}`` so that a window shorter or longer
+        than ``_FALLBACK_WINDOW_YEARS == 5`` fails this test.
+        """
         rec = {
             "schema": "calendar-record/1",
             "uid": "oi185-casablanca-001@office-intelligence.test",
@@ -2048,6 +2053,7 @@ class TestIssue185CalendarVtimezoneAndUtcSerialization(unittest.TestCase):
         self.assertGreaterEqual(len(observations), 2)
         self.assertEqual({"STANDARD", "DAYLIGHT"}, {label for label, _ in observations})
 
+        years: list[int] = []
         previous_to: str | None = None
         for _, body in observations:
             from_match = re.search(r"TZOFFSETFROM:([+-]\d{4})", body)
@@ -2056,10 +2062,20 @@ class TestIssue185CalendarVtimezoneAndUtcSerialization(unittest.TestCase):
             self.assertIsNotNone(from_match, f"Observation without TZOFFSETFROM: {body}")
             self.assertIsNotNone(to_match, f"Observation without TZOFFSETTO: {body}")
             self.assertIsNotNone(dt_match, f"Observation without DTSTART: {body}")
-            self.assertTrue(2027 <= int(dt_match.group(1)) <= 2031, f"DTSTART outside 2027..2031: {body}")
+            year = int(dt_match.group(1))
+            self.assertTrue(2027 <= year <= 2031, f"DTSTART outside 2027..2031: {body}")
+            years.append(year)
             if previous_to is not None:
                 self.assertEqual(from_match.group(1), previous_to, f"Offset chain broken in: {body}")
             previous_to = to_match.group(1)
+
+        self.assertEqual(min(years), 2027, f"Fallback window does not start in 2027: {years}")
+        self.assertEqual(max(years), 2031, f"Fallback window does not reach 2031: {years}")
+        self.assertEqual(
+            set(years),
+            {2027, 2028, 2029, 2030, 2031},
+            f"Fallback window is not exactly five years 2027..2031: {years}",
+        )
 
     def test_ref_year_outside_supported_window_clamps_to_default(self) -> None:
         """F2/F3: a start year outside 1971..2037 is clamped, keeping the Vienna rules."""
