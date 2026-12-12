@@ -49,6 +49,7 @@ Zugangsdaten für CalDAV-Server dürfen niemals im Quelltext, in Git-Commits ode
   - IANA- und Windows-Zeitzonenauflösung (`WINDOWS_TZ_ALIASES`).
   - Zeitzonentransfer über DST-Grenzen hinweg unter Erhalt der lokalen Wanduhrzeit.
   - TZID-Handling-Vertrag: `calendar-desk` (`ical_codec.py`) weist unbekannte TZIDs fail-closed mit `ICAL_UNSUPPORTED_TZID` ab; demgegenüber nutzt `mail-desk` (`calendar_extract.py`) einen Fallback auf `Europe/Vienna` für tolerantes Attachment-Triage.
+  - Serialisierungsvertrag (OI #185): nicht-wiederkehrende getimte Ereignisse werden ohne `TZID`/`VTIMEZONE` in UTC (`Z`-Suffix) serialisiert; wiederkehrende Ereignisse (`RRULE`) behalten `DTSTART;TZID` und tragen je referenziertem `TZID` genau eine vollständige `VTIMEZONE`; bereits vorhandene `VTIMEZONE`-Blöcke fremder Zonen bleiben erhalten. All-Day-`VALUE=DATE` bleibt unverändert. Kein `TZID` ohne passende `VTIMEZONE`.
   - Normalisierung in `calendar-record/1`.
   - Lossless VEVENT Roundtrip-Update (`update_vevent_ics`) unter Erhalt von `VALARM` und `X-*`-Erweiterungen.
 - Sicherheitszaun (`skills/calendar-desk/scripts/core/injection_fence.py`):
