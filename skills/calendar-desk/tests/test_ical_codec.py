@@ -7,10 +7,12 @@ updating, and fail-closed error handling without any external dependencies.
 
 from __future__ import annotations
 
+import calendar
 import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import re
 import sys
 import threading
 import unittest
@@ -24,6 +26,7 @@ sys.path.insert(0, str(CALENDAR_DESK_ROOT / "scripts"))
 from core.ical_codec import (  # noqa: E402
     ICalCodecError,
     WINDOWS_TZ_ALIASES,
+    _build_vtimezone_lines,
     build_vevent_ics,
     escape_ics_text,
     expand_record_occurrences,
@@ -1747,6 +1750,52 @@ class TestIssue185CalendarVtimezoneAndUtcSerialization(unittest.TestCase):
             },
         }
 
+    @staticmethod
+    def _observance_block(ics: str, label: str) -> str:
+        start = ics.index(f"BEGIN:{label}")
+        return ics[start : ics.index(f"END:{label}", start)]
+
+    @staticmethod
+    def _tz_offset(text: str) -> timedelta:
+        sign = -1 if text.startswith("-") else 1
+        return sign * timedelta(hours=int(text[1:3]), minutes=int(text[3:5]))
+
+    def _assert_yearly_rule_matches_zoneinfo(
+        self, block: str, tzid: str, first_year: int, last_year: int
+    ) -> None:
+        """Prove the emitted yearly RRULE reproduces real zoneinfo transitions."""
+        rule = re.search(r"RRULE:FREQ=YEARLY;BYMONTH=(\d+);BYDAY=(-?\d+)([A-Z]{2})", block)
+        self.assertIsNotNone(rule, f"Missing yearly RRULE in:\n{block}")
+        month = int(rule.group(1))
+        ordinal = int(rule.group(2))
+        weekday = ("MO", "TU", "WE", "TH", "FR", "SA", "SU").index(rule.group(3))
+        dtstart = re.search(r"DTSTART:(\d{8}T\d{6})", block)
+        self.assertIsNotNone(dtstart, f"Missing DTSTART in:\n{block}")
+        stamp = dtstart.group(1)
+        hour, minute = int(stamp[9:11]), int(stamp[11:13])
+        from_text = re.search(r"TZOFFSETFROM:([+-]\d{4})", block).group(1)
+        to_text = re.search(r"TZOFFSETTO:([+-]\d{4})", block).group(1)
+        zone = ZoneInfo(tzid)
+        for year in range(first_year, last_year + 1):
+            days = [
+                day
+                for day in range(1, calendar.monthrange(year, month)[1] + 1)
+                if date(year, month, day).weekday() == weekday
+            ]
+            day = days[ordinal - 1] if ordinal > 0 else days[ordinal]
+            wall = datetime(year, month, day, hour, minute, tzinfo=timezone.utc)
+            instant = wall - self._tz_offset(from_text)
+            self.assertEqual(
+                instant.astimezone(zone).utcoffset(),
+                self._tz_offset(to_text),
+                f"{tzid} {year}-{month:02d}: rule instant does not match TZOFFSETTO",
+            )
+            self.assertEqual(
+                (instant - timedelta(minutes=1)).astimezone(zone).utcoffset(),
+                self._tz_offset(from_text),
+                f"{tzid} {year}-{month:02d}: rule instant does not match TZOFFSETFROM",
+            )
+
     def test_single_timed_event_winter_serializes_in_utc(self) -> None:
         """AC1: a winter Europe/Vienna single event is emitted as UTC without TZID/VTIMEZONE."""
         rec = self._timed_record(
@@ -1895,6 +1944,140 @@ class TestIssue185CalendarVtimezoneAndUtcSerialization(unittest.TestCase):
         self.assertIn("TZNAME:CET", vienna_block)
         self.assertIn("TZNAME:CEST", vienna_block)
         self.assertLess(updated.index("BEGIN:VTIMEZONE"), updated.index("BEGIN:VEVENT"))
+
+    def test_recurring_new_york_emits_conventional_positive_ordinals(self) -> None:
+        """F1: start-anchored US rules use 2SU/1SU, never the drifting -3SU/-4SU."""
+        rec = {
+            "schema": "calendar-record/1",
+            "uid": "oi185-new-york-001@office-intelligence.test",
+            "summary": "OI #185 New York Recurring",
+            "start": {"local": "2027-03-14T10:00:00", "tzid": "America/New_York", "all_day": False},
+            "end": {"local": "2027-03-14T10:30:00", "tzid": "America/New_York", "all_day": False},
+            "rrule": "FREQ=WEEKLY;COUNT=4",
+        }
+        ics = build_vevent_ics(rec)
+        self.assertIn("DTSTART;TZID=America/New_York:20270314T100000\r\n", ics)
+        self.assertEqual(ics.count("BEGIN:STANDARD"), 1)
+        self.assertEqual(ics.count("BEGIN:DAYLIGHT"), 1)
+
+        standard_block = self._observance_block(ics, "STANDARD")
+        daylight_block = self._observance_block(ics, "DAYLIGHT")
+        self.assertIn("RRULE:FREQ=YEARLY;BYMONTH=11;BYDAY=1SU", standard_block)
+        self.assertIn("TZOFFSETFROM:-0400", standard_block)
+        self.assertIn("TZOFFSETTO:-0500", standard_block)
+        self.assertIn("TZNAME:EST", standard_block)
+        self.assertIn("RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=2SU", daylight_block)
+        self.assertIn("TZOFFSETFROM:-0500", daylight_block)
+        self.assertIn("TZOFFSETTO:-0400", daylight_block)
+        self.assertIn("TZNAME:EDT", daylight_block)
+        self.assertNotIn("-3SU", ics)
+        self.assertNotIn("-4SU", ics)
+
+        self._assert_yearly_rule_matches_zoneinfo(standard_block, "America/New_York", 2027, 2037)
+        self._assert_yearly_rule_matches_zoneinfo(daylight_block, "America/New_York", 2027, 2037)
+
+    def test_recurring_kolkata_emits_single_fixed_offset_standard(self) -> None:
+        """F2: a fixed-offset zone carries exactly one STANDARD observance and no RRULE."""
+        rec = {
+            "schema": "calendar-record/1",
+            "uid": "oi185-kolkata-001@office-intelligence.test",
+            "summary": "OI #185 Kolkata Recurring",
+            "start": {"local": "2027-01-11T10:00:00", "tzid": "Asia/Kolkata", "all_day": False},
+            "end": {"local": "2027-01-11T10:30:00", "tzid": "Asia/Kolkata", "all_day": False},
+            "rrule": "FREQ=WEEKLY;COUNT=2",
+        }
+        ics = build_vevent_ics(rec)
+        self.assertIn("DTSTART;TZID=Asia/Kolkata:20270111T100000\r\n", ics)
+        self.assertEqual(ics.count("BEGIN:VTIMEZONE"), 1)
+        self.assertEqual(ics.count("TZID:Asia/Kolkata"), 1)
+
+        vtimezone = ics[ics.index("BEGIN:VTIMEZONE") : ics.index("END:VTIMEZONE")]
+        self.assertEqual(vtimezone.count("BEGIN:STANDARD"), 1)
+        self.assertEqual(vtimezone.count("BEGIN:DAYLIGHT"), 0)
+        self.assertNotIn("RRULE:", vtimezone)
+        self.assertIn("TZOFFSETFROM:+0530", vtimezone)
+        self.assertIn("TZOFFSETTO:+0530", vtimezone)
+        self.assertIn("TZNAME:IST", vtimezone)
+
+    def test_recurring_sydney_emits_southern_hemisphere_offsets(self) -> None:
+        """F2: a southern-hemisphere zone keeps correct STANDARD/DAYLIGHT offsets and names."""
+        rec = {
+            "schema": "calendar-record/1",
+            "uid": "oi185-sydney-001@office-intelligence.test",
+            "summary": "OI #185 Sydney Recurring",
+            "start": {"local": "2027-01-11T10:00:00", "tzid": "Australia/Sydney", "all_day": False},
+            "end": {"local": "2027-01-11T10:30:00", "tzid": "Australia/Sydney", "all_day": False},
+            "rrule": "FREQ=WEEKLY;COUNT=2",
+        }
+        ics = build_vevent_ics(rec)
+        self.assertIn("DTSTART;TZID=Australia/Sydney:20270111T100000\r\n", ics)
+        self.assertEqual(ics.count("BEGIN:STANDARD"), 1)
+        self.assertEqual(ics.count("BEGIN:DAYLIGHT"), 1)
+
+        standard_block = self._observance_block(ics, "STANDARD")
+        daylight_block = self._observance_block(ics, "DAYLIGHT")
+        self.assertIn("TZOFFSETFROM:+1100", standard_block)
+        self.assertIn("TZOFFSETTO:+1000", standard_block)
+        self.assertIn("TZNAME:AEST", standard_block)
+        self.assertIn("RRULE:FREQ=YEARLY;BYMONTH=4;BYDAY=1SU", standard_block)
+        self.assertIn("TZOFFSETFROM:+1000", daylight_block)
+        self.assertIn("TZOFFSETTO:+1100", daylight_block)
+        self.assertIn("TZNAME:AEDT", daylight_block)
+        self.assertIn("RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=1SU", daylight_block)
+
+        self._assert_yearly_rule_matches_zoneinfo(standard_block, "Australia/Sydney", 2027, 2037)
+        self._assert_yearly_rule_matches_zoneinfo(daylight_block, "Australia/Sydney", 2027, 2037)
+
+    def test_recurring_casablanca_fallback_emits_bounded_explicit_observances(self) -> None:
+        """F2/F3: intra-year shifts (Ramadan) use the explicit five-year fallback window."""
+        rec = {
+            "schema": "calendar-record/1",
+            "uid": "oi185-casablanca-001@office-intelligence.test",
+            "summary": "OI #185 Casablanca Recurring",
+            "start": {"local": "2027-01-11T10:00:00", "tzid": "Africa/Casablanca", "all_day": False},
+            "end": {"local": "2027-01-11T10:30:00", "tzid": "Africa/Casablanca", "all_day": False},
+            "rrule": "FREQ=WEEKLY;COUNT=2",
+        }
+        ics = build_vevent_ics(rec)
+        vtimezone = ics[ics.index("BEGIN:VTIMEZONE") : ics.index("END:VTIMEZONE")]
+        self.assertNotIn("RRULE:", vtimezone)
+
+        observations = re.findall(
+            r"BEGIN:(STANDARD|DAYLIGHT)\r\n(.*?)\r\nEND:", vtimezone, flags=re.DOTALL
+        )
+        self.assertGreaterEqual(len(observations), 2)
+        self.assertEqual({"STANDARD", "DAYLIGHT"}, {label for label, _ in observations})
+
+        previous_to: str | None = None
+        for _, body in observations:
+            from_match = re.search(r"TZOFFSETFROM:([+-]\d{4})", body)
+            to_match = re.search(r"TZOFFSETTO:([+-]\d{4})", body)
+            dt_match = re.search(r"DTSTART:(\d{4})", body)
+            self.assertIsNotNone(from_match, f"Observation without TZOFFSETFROM: {body}")
+            self.assertIsNotNone(to_match, f"Observation without TZOFFSETTO: {body}")
+            self.assertIsNotNone(dt_match, f"Observation without DTSTART: {body}")
+            self.assertTrue(2027 <= int(dt_match.group(1)) <= 2031, f"DTSTART outside 2027..2031: {body}")
+            if previous_to is not None:
+                self.assertEqual(from_match.group(1), previous_to, f"Offset chain broken in: {body}")
+            previous_to = to_match.group(1)
+
+    def test_ref_year_outside_supported_window_clamps_to_default(self) -> None:
+        """F2/F3: a start year outside 1971..2037 is clamped, keeping the Vienna rules."""
+        vtimezone = "\r\n".join(_build_vtimezone_lines("Europe/Vienna", "2045-03-01T10:00:00"))
+        self.assertIn("RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", vtimezone)
+        self.assertIn("RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", vtimezone)
+        self.assertIn("DTSTART:19701025T030000", vtimezone)
+        self.assertIn("DTSTART:19700329T020000", vtimezone)
+
+        rec = self._timed_record(
+            "oi185-clamped-001@office-intelligence.test",
+            "2045-03-01T10:00:00",
+            "2045-03-01T10:30:00",
+        )
+        rec["rrule"] = "FREQ=WEEKLY;COUNT=2"
+        ics = build_vevent_ics(rec)
+        self.assertIn("RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", ics)
+        self.assertIn("RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", ics)
 
 
 if __name__ == "__main__":

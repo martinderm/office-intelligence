@@ -13,6 +13,7 @@ import hashlib
 import re
 import uuid
 from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
@@ -1177,6 +1178,11 @@ _UTC_TZID_ALIASES: frozenset[str] = frozenset({"UTC", "Z", "GMT", "Etc/UTC"})
 _VTIMEZONE_ANCHOR_YEAR = 1970
 _WEEKDAY_CODES: tuple[str, ...] = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
+# A derived yearly rule must reproduce every transition over a full weekday/leap
+# cycle; otherwise explicit observances cover a bounded five-year window.
+_STABLE_RULE_HORIZON_YEARS = 28
+_FALLBACK_WINDOW_YEARS = 5
+
 
 def _is_utc_tzid(tzid: Optional[str]) -> bool:
     """Return True when ``tzid`` denotes UTC and therefore needs no zone conversion."""
@@ -1193,8 +1199,10 @@ def _tzinfo_for(tzid: Optional[str]) -> Any:
 def _parse_local_wall(local_value: Any, tzid: Optional[str]) -> datetime:
     """Parse a local wall-clock value, attaching ``tzid`` when the value is naive.
 
-    Local values may carry an explicit UTC offset suffix (e.g. ``+01:00``); if so
-    that offset is authoritative. A naive value is interpreted in ``tzid``.
+    Local values may carry an explicit UTC offset suffix (e.g. ``+01:00``); the
+    suffix is authoritative for any UTC conversion, while the wall-clock part is
+    what recurring ``DTSTART``/``DTEND`` properties emit. A naive value is
+    interpreted in ``tzid``.
     """
     raw = str(local_value).strip()
     try:
@@ -1243,6 +1251,13 @@ def _negative_weekday_ordinal(year: int, month: int, day: int) -> int:
     return -((last_day - day) // 7 + 1)
 
 
+def _candidate_weekday_ordinals(year: int, month: int, day: int) -> list[int]:
+    """Return BYDAY ordinal candidates for ``day``, conventional positive first."""
+    positive = (day - 1) // 7 + 1
+    negative = _negative_weekday_ordinal(year, month, day)
+    return [positive] if positive == negative else [positive, negative]
+
+
 def _scan_tz_transitions(
     tz_obj: Any, year: int
 ) -> list[tuple[datetime, timedelta, timedelta]]:
@@ -1274,8 +1289,16 @@ def _scan_tz_transitions(
     return transitions
 
 
-def _stable_yearly_rule(
-    tz_obj: Any,
+@lru_cache(maxsize=None)
+def _cached_tz_transitions(
+    tzid: str, year: int
+) -> tuple[tuple[datetime, timedelta, timedelta], ...]:
+    """Return the offset transitions of ``tzid`` within ``year``, cached per zone-year."""
+    return tuple(_scan_tz_transitions(resolve_tzid(tzid), year))
+
+
+def _prove_stable_yearly_rule(
+    tzid: str,
     ref_year: int,
     month: int,
     weekday: int,
@@ -1284,37 +1307,81 @@ def _stable_yearly_rule(
     local_minute: int,
     from_offset: timedelta,
     to_offset: timedelta,
+    expected_transitions_per_year: int = 2,
 ) -> bool:
-    """Prove that a ``FREQ=YEARLY;BYMONTH/BYDAY`` rule reproduces the next transitions."""
-    for probe_year in (ref_year + 1, ref_year + 2):
-        match = next(
-            (
-                transition
-                for transition in _scan_tz_transitions(tz_obj, probe_year)
-                if transition[1] == from_offset and transition[2] == to_offset
-            ),
-            None,
-        )
-        if match is None:
+    """Prove that a ``FREQ=YEARLY;BYMONTH/BYDAY`` rule holds over the full horizon.
+
+    A rule is only accepted when it reproduces every real transition of the zone
+    across ``ref_year..ref_year+27`` (a full 28-year weekday/leap cycle). Each
+    probe year must carry exactly ``expected_transitions_per_year`` transitions in
+    total and exactly one of them must match ``(from_offset, to_offset)``; rules
+    that drift (e.g. start-anchored ordinals), add extra transitions, or miss one
+    are rejected so the caller falls back to explicit observances.
+    """
+    for probe_year in range(ref_year, ref_year + _STABLE_RULE_HORIZON_YEARS):
+        year_transitions = _cached_tz_transitions(tzid, probe_year)
+        if len(year_transitions) != expected_transitions_per_year:
             return False
-        wall = match[0] + from_offset
-        predicted_day = _nth_weekday_of_month(probe_year, month, weekday, ordinal)
-        if predicted_day is None or wall.month != month or wall.day != predicted_day:
+        matches = [
+            transition
+            for transition in year_transitions
+            if transition[1] == from_offset and transition[2] == to_offset
+        ]
+        if len(matches) != 1:
             return False
-        if (wall.hour, wall.minute) != (local_hour, local_minute):
-            return False
+        for transition in matches:
+            wall = transition[0] + from_offset
+            predicted_day = _nth_weekday_of_month(probe_year, month, weekday, ordinal)
+            if predicted_day is None or (wall.month, wall.day) != (month, predicted_day):
+                return False
+            if (wall.hour, wall.minute) != (local_hour, local_minute):
+                return False
     return True
+
+
+def _explicit_observance_lines(
+    tzid: str,
+    ref_year: int,
+    standard_offset: timedelta,
+    daylight_offset: timedelta,
+) -> list[str]:
+    """Emit explicit observances for every real transition in the bounded fallback window.
+
+    The window is ``ref_year..ref_year+4``; clients apply the last observance's
+    offset beyond it. Every transition keeps its own TZOFFSETFROM/TZOFFSETTO pair,
+    so multiple transitions per year and southern-hemisphere ordering stay correct.
+    """
+    tz_obj = resolve_tzid(tzid)
+    lines: list[str] = []
+    for probe_year in range(ref_year, ref_year + _FALLBACK_WINDOW_YEARS):
+        for instant, from_offset, to_offset in _cached_tz_transitions(tzid, probe_year):
+            wall = instant + from_offset
+            label = "STANDARD" if to_offset == standard_offset else "DAYLIGHT"
+            tzname = instant.astimezone(tz_obj).tzname() or _format_utc_offset(to_offset)
+            lines.extend([
+                f"BEGIN:{label}",
+                f"DTSTART:{wall.strftime('%Y%m%dT%H%M%S')}",
+                f"TZOFFSETFROM:{_format_utc_offset(from_offset)}",
+                f"TZOFFSETTO:{_format_utc_offset(to_offset)}",
+                f"TZNAME:{tzname}",
+                f"END:{label}",
+            ])
+    return lines
 
 
 def _build_vtimezone_lines(tzid: str, ref_local_str: Optional[str] = None) -> list[str]:
     """Emit a deterministic RFC-5545 VTIMEZONE component for a given IANA timezone.
 
     DST zones derive their standard/daylight offsets, names and yearly transition
-    rules from ``zoneinfo``. The transition is anchored on 1970 so the output is
-    stable and matches the published European observances (for Europe/Vienna:
-    STANDARD 19701025T030000, DAYLIGHT 19700329T020000). Zones with a rule that
-    cannot be proven stable fall back to explicit observances over a bounded,
-    five-year window; fixed-offset zones emit one STANDARD observance.
+    rules from ``zoneinfo``. A derived yearly rule is only accepted when it
+    reproduces every transition over a 28-year horizon; otherwise, and for zones
+    with extra intra-year shifts (e.g. ``Africa/Casablanca``), explicit
+    observances cover ``ref_year..ref_year+4``. The transition is anchored on 1970
+    so the output is stable and matches the published European observances (for
+    Europe/Vienna: STANDARD 19701025T030000, DAYLIGHT 19700329T020000).
+    Fixed-offset zones emit one STANDARD observance; fixed-offset detection
+    samples 15 January and 15 July and treats any intra-year transition as DST.
+    A start year outside 1971..2037 is clamped to 2026.
     """
     tz_obj = resolve_tzid(tzid)
     ref_year = 2026
@@ -1334,16 +1401,23 @@ def _build_vtimezone_lines(tzid: str, ref_local_str: Optional[str] = None) -> li
     lines: list[str] = ["BEGIN:VTIMEZONE", f"TZID:{tzid}"]
 
     if january_offset == july_offset:
-        offset_str = _format_utc_offset(january_offset)
-        tzname = january.tzname() or offset_str
-        lines.extend([
-            "BEGIN:STANDARD",
-            "DTSTART:19700101T000000",
-            f"TZOFFSETFROM:{offset_str}",
-            f"TZOFFSETTO:{offset_str}",
-            f"TZNAME:{tzname}",
-            "END:STANDARD",
-        ])
+        intra_year_shifts = bool(_cached_tz_transitions(tzid, ref_year)) or bool(
+            _cached_tz_transitions(tzid, ref_year + 1)
+        )
+        if not intra_year_shifts:
+            offset_str = _format_utc_offset(january_offset)
+            tzname = january.tzname() or offset_str
+            lines.extend([
+                "BEGIN:STANDARD",
+                "DTSTART:19700101T000000",
+                f"TZOFFSETFROM:{offset_str}",
+                f"TZOFFSETTO:{offset_str}",
+                f"TZNAME:{tzname}",
+                "END:STANDARD",
+            ])
+            lines.append("END:VTIMEZONE")
+            return lines
+        lines.extend(_explicit_observance_lines(tzid, ref_year, january_offset, july_offset))
         lines.append("END:VTIMEZONE")
         return lines
 
@@ -1352,7 +1426,7 @@ def _build_vtimezone_lines(tzid: str, ref_local_str: Optional[str] = None) -> li
     standard_tzname = (january if january_offset == standard_offset else july).tzname() or "STANDARD"
     daylight_tzname = (january if january_offset == daylight_offset else july).tzname() or "DAYLIGHT"
 
-    transitions = _scan_tz_transitions(tz_obj, ref_year)
+    transitions = _cached_tz_transitions(tzid, ref_year)
     standard_transition = next(
         (t for t in transitions if t[1] == daylight_offset and t[2] == standard_offset), None
     )
@@ -1370,15 +1444,23 @@ def _build_vtimezone_lines(tzid: str, ref_local_str: Optional[str] = None) -> li
             wall = transition[0] + from_offset
             month = wall.month
             weekday = wall.weekday()
-            ordinal = _negative_weekday_ordinal(wall.year, month, wall.day)
-            if not _stable_yearly_rule(
-                tz_obj, ref_year, month, weekday, ordinal,
-                wall.hour, wall.minute, from_offset, to_offset,
-            ):
-                stable = False
-                break
-            anchor_day = _nth_weekday_of_month(_VTIMEZONE_ANCHOR_YEAR, month, weekday, ordinal)
-            if anchor_day is None:
+            ordinal = next(
+                (
+                    candidate
+                    for candidate in _candidate_weekday_ordinals(wall.year, month, wall.day)
+                    if _prove_stable_yearly_rule(
+                        tzid, ref_year, month, weekday, candidate,
+                        wall.hour, wall.minute, from_offset, to_offset,
+                    )
+                ),
+                None,
+            )
+            anchor_day = (
+                _nth_weekday_of_month(_VTIMEZONE_ANCHOR_YEAR, month, weekday, ordinal)
+                if ordinal is not None
+                else None
+            )
+            if ordinal is None or anchor_day is None:
                 stable = False
                 break
             dtstart = datetime(
@@ -1400,20 +1482,7 @@ def _build_vtimezone_lines(tzid: str, ref_local_str: Optional[str] = None) -> li
             return lines
 
     # Deterministic fallback: explicit correct observances for a bounded window.
-    for probe_year in range(ref_year, ref_year + 5):
-        for transition in _scan_tz_transitions(tz_obj, probe_year):
-            wall = transition[0] + transition[1]
-            is_standard = transition[2] == standard_offset
-            label = "STANDARD" if is_standard else "DAYLIGHT"
-            tzname = standard_tzname if is_standard else daylight_tzname
-            lines.extend([
-                f"BEGIN:{label}",
-                f"DTSTART:{wall.strftime('%Y%m%dT%H%M%S')}",
-                f"TZOFFSETFROM:{_format_utc_offset(transition[1])}",
-                f"TZOFFSETTO:{_format_utc_offset(transition[2])}",
-                f"TZNAME:{tzname}",
-                f"END:{label}",
-            ])
+    lines.extend(_explicit_observance_lines(tzid, ref_year, standard_offset, daylight_offset))
     lines.append("END:VTIMEZONE")
     return lines
 
@@ -1650,6 +1719,16 @@ def _block_tzid(block_lines: list[str]) -> Optional[str]:
         prop_name, params, _ = _parse_property_line(line)
         if prop_name in ("DTSTART", "DTEND") and params.get("TZID"):
             return params["TZID"]
+    return None
+
+
+def _block_start_year_local(block_lines: list[str]) -> Optional[str]:
+    """Return a local wall stamp carrying the block's DTSTART year for ref-year derivation."""
+    for line in block_lines:
+        if line.split(":", 1)[0].split(";", 1)[0].upper().strip() == "DTSTART":
+            match = re.match(r"^(\d{4})", line.split(":", 1)[1].strip())
+            if match:
+                return f"{match.group(1)}-01-01T00:00:00"
     return None
 
 
@@ -1914,6 +1993,8 @@ def update_vevent_ics(
         ):
             start_update = norm_updates.get("start")
             ref_local = start_update.get("local") if isinstance(start_update, Mapping) else None
+            if not ref_local and target_block is not None:
+                ref_local = _block_start_year_local(target_block["lines"])
             vtimezone_lines = _build_vtimezone_lines(vtimezone_tzid, ref_local)
             insert_at = next(
                 (index for index, block in enumerate(blocks) if block["type"] == "vevent"),

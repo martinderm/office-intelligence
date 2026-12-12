@@ -106,7 +106,7 @@ Sowohl `start` als auch `end` verwenden exakt dieselbe Struktur:
 - `tzid`: IANA-Zeitzonenname (z. B. `"Europe/Vienna"`).
 - `all_day`: `false`.
 - `date`: Kalendertag des lokalen Beginns (`YYYY-MM-DD`).
-- **Serialisierung (OI #185):** Nicht-wiederkehrende getimte Termine werden als UTC (`DTSTART`/`DTEND` mit `Z`) ohne `TZID`/`VTIMEZONE` ausgegeben; nur bei vorhandenem `rrule` bleibt die lokale Wanduhrzeit mit `TZID` und genau einer `VTIMEZONE` erhalten.
+- **Serialisierung (OI #185):** Nicht-wiederkehrende getimte Termine werden als UTC (`DTSTART`/`DTEND` mit `Z`) ohne `TZID`/`VTIMEZONE` ausgegeben; nur bei vorhandenem `rrule` bleibt die lokale Wanduhrzeit mit `TZID` und genau einer `VTIMEZONE` erhalten. Die abgeleitete Jahresregel gilt nur als stabil, wenn sie jeden realen Übergang über einen 28-Jahres-Horizont ab `ref_year` reproduziert; sonst decken explizite Observances `ref_year`..`ref_year+4` ab (danach gilt der Offset der letzten Observance). Die Fest-Offset-Erkennung beprobt den 15. Januar und 15. Juli; Zonen mit zusätzlichen Intrajahres-Verschiebungen (z. B. `Africa/Casablanca`) nutzen den expliziten Fallback. Ein Startjahr außerhalb 1971–2037 wird auf 2026 geklemmt.
 
 ### 3.2 Ganztägige Termine (`all_day: true`)
 Ganztägige Termine basieren auf dem RFC-5545-Typ `VALUE=DATE`.
