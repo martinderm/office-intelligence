@@ -242,6 +242,9 @@ def run_verify_mode(
             "consistent": consistent,
         })
 
+    require_targets = bool(config.get("require_targets", False))
+    if require_targets and not results:
+        all_consistent = False
     output = {
         "ok": all_consistent,
         "mode": "verify",
@@ -249,6 +252,8 @@ def run_verify_mode(
         "all_consistent": all_consistent,
         "results": results,
     }
+    if require_targets and not results:
+        output["message"] = "Verification failed: no verifiable execute items or manifest found."
     verify_scope_ids = [row["message_id"] for row in results]
     synthesis_candidate = _verified_execute_candidate(
         execute_summary,

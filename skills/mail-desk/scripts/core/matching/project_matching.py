@@ -57,6 +57,7 @@ __all__ = [
     "evaluate_thread_sibling_do_not_route",
     "match_thread_project_inheritance",
     "resolve_full_read_project_evidence",
+    "refresh_project_evidence_from_decision",
     "_artifact_text_matches",
     "_artifact_code_matches",
     "_artifact_candidate",
@@ -1156,3 +1157,44 @@ def resolve_full_read_project_evidence(
         from_str=str(email.get("from", "")),
         to_str=str(email.get("to", "")),
     )
+
+
+def refresh_project_evidence_from_decision(
+    evidence_spec: Mapping[str, Any],
+    decision: Mapping[str, Any] | None,
+    *,
+    projects: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Derive project ``Kontext: [...]`` strictly from the final signed ``decision``."""
+    updated = dict(evidence_spec)
+    if not isinstance(decision, Mapping) or decision.get("kind") != "project":
+        return updated
+    entry = updated.get("entry")
+    if not isinstance(entry, str) or not entry.strip():
+        return updated
+
+    project_id = str(decision.get("id") or "").strip()
+    matched_project: dict[str, Any] = {"id": project_id}
+    if projects:
+        found = next(
+            (
+                project for project in projects
+                if isinstance(project, dict) and str(project.get("id", "")).casefold() == project_id.casefold()
+            ),
+            None,
+        )
+        if found is not None:
+            matched_project = found
+    context = _project_context_label(matched_project, dict(decision)) or "Projekt"
+    kontext_line = f"  - Kontext: [{context}]"
+    lines = entry.splitlines()
+    replaced = False
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("- Kontext:"):
+            lines[index] = kontext_line
+            replaced = True
+            break
+    if not replaced:
+        lines.append(kontext_line)
+    updated["entry"] = "\n".join(lines)
+    return updated

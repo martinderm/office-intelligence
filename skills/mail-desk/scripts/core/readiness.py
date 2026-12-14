@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -19,6 +20,11 @@ from .himalaya import (
 
 BACKEND_CONFIG_RELATIVE_PATH = Path(".agents") / "mail-desk-backend.json"
 BACKEND_CONFIG_KEYS = {"schema_version", "backend", "account"}
+BACKEND_OPTIONAL_TRANSPORT_KEYS = {
+    "transport_pacing_ms",
+    "transport_transient_backoff_s",
+    "transport_start_budget",
+}
 SUPPORTED_BACKEND = "himalaya"
 READINESS_ACTION = "mailbox_readiness"
 READINESS_TIMEOUT_SECONDS = 10
@@ -44,9 +50,10 @@ def load_workspace_backend_config(data_dir: Path) -> dict[str, Any]:
         config = json.loads(config_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise ValueError("Workspace backend configuration is not valid JSON.") from exc
-    if not isinstance(config, dict) or set(config) != BACKEND_CONFIG_KEYS:
+    allowed_keys = BACKEND_CONFIG_KEYS | BACKEND_OPTIONAL_TRANSPORT_KEYS
+    if not isinstance(config, dict) or not BACKEND_CONFIG_KEYS.issubset(config.keys()) or not set(config).issubset(allowed_keys):
         raise ValueError(
-            "Workspace backend configuration must contain exactly schema_version, backend, and account."
+            "Workspace backend configuration must contain schema_version, backend, and account (plus optional transport defaults)."
         )
     if config["schema_version"] != 1:
         raise ValueError("Workspace backend configuration schema_version must be 1.")
@@ -55,12 +62,31 @@ def load_workspace_backend_config(data_dir: Path) -> dict[str, Any]:
     account = config["account"]
     if account is not None and (not isinstance(account, str) or not account.strip()):
         raise ValueError("Workspace backend account must be null or a non-empty string.")
-    return {
+    result: dict[str, Any] = {
         "schema_version": 1,
         "backend": SUPPORTED_BACKEND,
         "account": account,
         "config_path": str(config_path),
     }
+    if "transport_pacing_ms" in config and config["transport_pacing_ms"] is not None:
+        pacing = config["transport_pacing_ms"]
+        if isinstance(pacing, bool) or not isinstance(pacing, int) or pacing < 0:
+            raise ValueError("Workspace backend transport_pacing_ms must be a non-negative integer.")
+        result["transport_pacing_ms"] = pacing
+    if "transport_transient_backoff_s" in config and config["transport_transient_backoff_s"] is not None:
+        backoff = config["transport_transient_backoff_s"]
+        if isinstance(backoff, bool) or not isinstance(backoff, (int, float)):
+            raise ValueError("Workspace backend transport_transient_backoff_s must be a positive finite number.")
+        numeric_backoff = float(backoff)
+        if not math.isfinite(numeric_backoff) or numeric_backoff <= 0:
+            raise ValueError("Workspace backend transport_transient_backoff_s must be a positive finite number.")
+        result["transport_transient_backoff_s"] = numeric_backoff
+    if "transport_start_budget" in config and config["transport_start_budget"] is not None:
+        budget = config["transport_start_budget"]
+        if isinstance(budget, bool) or not isinstance(budget, int) or budget < 1:
+            raise ValueError("Workspace backend transport_start_budget must be a positive integer.")
+        result["transport_start_budget"] = budget
+    return result
 
 
 def bind_workspace_account(
