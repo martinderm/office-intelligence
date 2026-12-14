@@ -11,8 +11,10 @@ arithmetic worked by hand), not recomputed with the production code.
 
 from __future__ import annotations
 
+import base64
 import email
 import email.policy
+import hashlib
 import sys
 import unittest
 from pathlib import Path
@@ -21,6 +23,7 @@ MAIL_DESK_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(MAIL_DESK_ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from core import attachments  # noqa: E402
 from core import draft_attachments as da  # noqa: E402
 from core import drafts  # noqa: E402
 from draft_attachment_fixtures import exact_size_body  # noqa: E402
@@ -197,6 +200,93 @@ class HeaderValidationTests(unittest.TestCase):
         raw, normalized, _ = drafts.build_draft_message("S", "a@example.org", "T")
         self.assertRegex(normalized, r"^[^@\s]+@[^@\s]+$")
         self.assertIn(f"Message-ID: <{normalized}>".lower(), raw.lower())
+
+
+class GroupWiseMimeFallbackTests(unittest.TestCase):
+    """OI #178: Tolerate benign GroupWise GWIA RFC-2047 quoted filename header defects."""
+
+    @staticmethod
+    def _build_groupwise_gwia_eml(
+        *,
+        payload: bytes = b"PK\x03\x04groupwise-docx-payload",
+        include_closing_boundary: bool = True,
+    ) -> bytes:
+        b1 = base64.b64encode("Jour Fix Beiträge Abteilung ".encode("utf-8")).decode("ascii")
+        b2 = base64.b64encode("LLL für Dez 2026 für Claus.docx".encode("utf-8")).decode("ascii")
+        b64_payload = base64.b64encode(payload).decode("ascii")
+        closing = "--=_GWIA_BOUNDARY_1--\r\n" if include_closing_boundary else ""
+        return (
+            "From: sender@example.org\r\n"
+            "To: recipient@example.org\r\n"
+            "Subject: Jour Fix Einladung\r\n"
+            "MIME-Version: 1.0\r\n"
+            'Content-Type: multipart/mixed; boundary="=_GWIA_BOUNDARY_1"\r\n\r\n'
+            "--=_GWIA_BOUNDARY_1\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+            "Anbei die Unterlagen.\r\n"
+            "--=_GWIA_BOUNDARY_1\r\n"
+            "Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document;\r\n"
+            f'\tname="=?utf-8?B?{b1}?=\r\n'
+            f'\t=?utf-8?B?{b2}?="\r\n'
+            "Content-Transfer-Encoding: base64\r\n"
+            "Content-Disposition: attachment;\r\n"
+            f'\tfilename="=?utf-8?B?{b1}?=\r\n'
+            f'\t=?utf-8?B?{b2}?="\r\n\r\n'
+            f"{b64_payload}\r\n"
+            f"{closing}"
+        ).encode("utf-8")
+
+    def test_groupwise_folded_rfc2047_quoted_filename_succeeds_with_warning(self) -> None:
+        payload = b"PK\x03\x04groupwise-docx-payload"
+        raw_eml = self._build_groupwise_gwia_eml(payload=payload)
+
+        # Confirm the synthetic fixture reproduces the exact GroupWise email.policy.default defects.
+        parsed = email.message_from_bytes(raw_eml, policy=email.policy.default)
+        att_part = list(parsed.iter_attachments())[0]
+        self.assertEqual([], att_part.defects)
+        ct_defects = [str(d) for d in att_part["Content-Type"].defects]
+        cd_defects = [str(d) for d in att_part["Content-Disposition"].defects]
+        self.assertIn("encoded word inside quoted string", ct_defects)
+        self.assertIn("missing trailing whitespace after encoded-word", cd_defects)
+
+        inventory = attachments.inspect_mime_tree(raw_eml)
+        self.assertEqual(1, len(inventory))
+        item = inventory[0]
+        expected_name = "Jour Fix Beiträge Abteilung LLL für Dez 2026 für Claus.docx"
+        self.assertEqual(expected_name, item["filename"])
+        self.assertEqual(expected_name, item["original_filename"])
+        self.assertEqual(len(payload), item["size_bytes"])
+        self.assertEqual(hashlib.sha256(payload).hexdigest(), item["sha256"])
+        self.assertTrue(item.get("header_defect_warnings"))
+        valid, reason = attachments.validate_attachment_candidate_metadata(item)
+        self.assertTrue(valid, reason)
+
+    def test_genuinely_broken_mime_part_still_raises_mime_structure_error(self) -> None:
+        broken_nested = (
+            b"Content-Type: multipart/mixed; boundary=outer\r\n\r\n"
+            b"--outer\r\n"
+            b"Content-Type: multipart/mixed; boundary=inner\r\n\r\n"
+            b"--inner\r\n"
+            b"Content-Type: text/plain\r\n\r\nbody\r\n"
+            b"--outer--\r\n"
+        )
+        with self.assertRaises(attachments.MimeStructureError):
+            attachments.inspect_mime_tree(broken_nested)
+
+        # Even with a GroupWise filename, a part with structural defects must fail closed.
+        broken_gwia = (
+            b"Content-Type: multipart/mixed; boundary=\"=_GWIA_BOUNDARY_1\"\r\n\r\n"
+            b"--=_GWIA_BOUNDARY_1\r\n"
+            b"Content-Type: application/pdf;\r\n"
+            b'\tname="=?utf-8?B?dGVzdC5wZGY=?="\r\n'
+            b"Content-Transfer-Encoding: base64\r\n"
+            b"Content-Disposition: attachment;\r\n"
+            b'\tfilename="=?utf-8?B?dGVzdC5wZGY=?="\r\n\r\n'
+            b"!!!not-valid-base64!!!\r\n"
+            b"--=_GWIA_BOUNDARY_1--\r\n"
+        )
+        with self.assertRaises(attachments.MimeStructureError):
+            attachments.inspect_mime_tree(broken_gwia)
 
 
 if __name__ == "__main__":

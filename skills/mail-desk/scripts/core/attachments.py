@@ -190,17 +190,62 @@ def find_mime_part_by_locator(message: Any, locator: str) -> Any | None:
     return None
 
 
-def _part_defect_names(part: Any) -> set[str]:
-    """Return parser defect class names without exposing message contents."""
-    names = {type(defect).__name__ for defect in (getattr(part, "defects", ()) or ())}
+_BENIGN_RFC2047_HEADER_NAMES = frozenset({"content-type", "content-disposition"})
+_BENIGN_RFC2047_DEFECT_MESSAGES = frozenset({
+    "encoded word inside quoted string",
+    "missing trailing whitespace after encoded-word",
+    "missing leading whitespace before encoded-word",
+})
+
+
+def _has_surrogates(value: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+
+
+def _classify_part_defects(part: Any) -> tuple[set[str], list[str]]:
+    """Separate blocking MIME defects from benign GroupWise RFC-2047 header warnings."""
+    blocking: set[str] = {type(defect).__name__ for defect in (getattr(part, "defects", ()) or ())}
+    warnings: list[str] = []
     try:
         items = part.items()
     except Exception:
-        names.add("HeaderIterationError")
-        return names
-    for _name, value in items:
-        names.update(type(defect).__name__ for defect in (getattr(value, "defects", ()) or ()))
-    return names
+        blocking.add("HeaderIterationError")
+        return blocking, warnings
+
+    for header_name, value in items:
+        defects = getattr(value, "defects", ()) or ()
+        if not defects:
+            continue
+        norm_header = str(header_name).strip().lower()
+        for defect in defects:
+            defect_name = type(defect).__name__
+            defect_msg = str(defect).strip().lower()
+            if (
+                not blocking
+                and norm_header in _BENIGN_RFC2047_HEADER_NAMES
+                and defect_name == "InvalidHeaderDefect"
+                and defect_msg in _BENIGN_RFC2047_DEFECT_MESSAGES
+            ):
+                warnings.append(f"{norm_header}: {defect_name}: {defect_msg}")
+            else:
+                blocking.add(defect_name)
+
+    if warnings and not blocking:
+        try:
+            raw_filename = part.get_filename()
+        except Exception:
+            blocking.add("FilenameDecodeError")
+            return blocking, warnings
+        if isinstance(raw_filename, str) and _has_surrogates(raw_filename):
+            blocking.add("FilenameSurrogateDefect")
+
+    return blocking, warnings
+
+
+def _part_defect_names(part: Any) -> set[str]:
+    """Return blocking parser defect class names without exposing message contents."""
+    blocking, _warnings = _classify_part_defects(part)
+    return blocking
 
 
 _SINGLETON_MIME_HEADERS = (
@@ -315,7 +360,8 @@ def inspect_mime_tree(
 
         # Extract decoded payload, size and hash
         payload = part.get_payload(decode=True)
-        if not isinstance(payload, bytes) or _part_defect_names(part):
+        blocking_defects, header_warnings = _classify_part_defects(part)
+        if not isinstance(payload, bytes) or blocking_defects:
             raise MimeStructureError(f"MIME part {locator} cannot be decoded safely.")
         size_bytes = len(payload)
         sha256 = hashlib.sha256(payload).hexdigest()
@@ -363,6 +409,8 @@ def inspect_mime_tree(
             entry["original_filename"] = raw_filename
         if policy_reason:
             entry["policy_reason"] = policy_reason
+        if header_warnings:
+            entry["header_defect_warnings"] = header_warnings
 
         attachments.append(entry)
 

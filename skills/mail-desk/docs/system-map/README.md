@@ -72,14 +72,22 @@ Router gegliedert und lagert Detailverträge verlustfrei in vier neue Referenzen
 aus; `tests/test_issue149_skill_modularization.py` sichert Zeilenbudget und
 Linkauflösung ab.
 
-**MIME-Inventar, fail-closed:** `core.attachments.inspect_mime_tree` prüft
+**MIME-Inventar, fail-closed (inkl. Issue #178 / #189 Item 5):** `core.attachments.inspect_mime_tree` prüft
 nichtleere RFC-822-Quellen vor der Inventarisierung vollständig per
 `_validate_mime_structure`: Parser- und Headerdefekte vor und nach dem
 Dekodieren, mehrfaches `Content-Type`, `Content-Transfer-Encoding` oder
-`Content-Disposition`, nicht dekodierbare Blätter, defekte Container und
+`Content-Disposition`, nicht dekodierbare Blätter, defekte Container,
 unbekannte Transferkodierungen und `message/rfc822` führen zu
-`MimeStructureError`. Die Draft-Reklassifikation fängt diesen konkreten Fehler
-elementlokal als `handoff_invalid` ab und erzwingt Review/INBOX. Ein defekter
+`MimeStructureError`. Ausnahme (Issue #178): benigne RFC-2047-Parameter-Defekte
+(`InvalidHeaderDefect`: `encoded word inside quoted string`,
+`missing trailing whitespace after encoded-word`,
+`missing leading whitespace before encoded-word`) auf `Content-Type` oder
+`Content-Disposition` (z. B. GroupWise GWIA `filename="=?utf-8?...?="`) werden
+über `_classify_part_defects` als nicht-blockierende `header_defect_warnings`
+protokolliert, wenn `part.defects` leer ist, der Dateiname surrogatfrei dekodiert
+und die Payload-Bytes intakt extrahiert werden; strukturelle, Boundary- oder
+Payload-Defekte bleiben strikt fail-closed. Die Draft-Reklassifikation fängt
+`MimeStructureError` elementlokal als `handoff_invalid` ab und erzwingt Review/INBOX. Ein defekter
 Baum liefert keine partielle Inventur. Leerinput behält das bestehende leere Ergebnis;
 dieser Vertrag prüft nicht die Vollständigkeit des RFC-822-Headerabschlusses.
 
