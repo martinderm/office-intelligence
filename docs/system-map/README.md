@@ -37,12 +37,19 @@ ergänzt; `skills/cloud-atlas/SKILL.md` nutzt drei neue Referenzen
 (`conversion-and-ocr.md`, `only-file-and-retention.md`, `storage-schema-and-exclusions.md`)
 mit umgehängten Links in `references/filemap-schema.md`.
 
-**Mail-Desk-MIME-Inventar:** `inspect_mime_tree` validiert nichtleere
+**Mail-Desk-MIME-Inventar (inkl. Issue #178 / #189 Item 5):** `inspect_mime_tree` validiert nichtleere
 RFC-822-Quellen vor der Inventur über den gesamten MIME-Baum. Parser- und
-Headerdefekte, mehrfache MIME-Singleton-Header, nicht dekodierbare Nutzlasten
+Headerdefekte, mehrfache MIME-Singleton-Header, nicht dekodierbare Nutzlasten,
 unbekannte Transferkodierungen und `message/rfc822` führen zu
-`MimeStructureError` statt einer Teilinventur. Die Draft-Reklassifikation
-behandelt diesen Fehler elementlokal als `handoff_invalid` mit Review/INBOX.
+`MimeStructureError` statt einer Teilinventur. Ausnahme (Issue #178): benigne
+GroupWise-GWIA-RFC-2047-Parameterformatierungs-Defekte (`InvalidHeaderDefect`:
+`encoded word inside quoted string`, `missing trailing whitespace after encoded-word`,
+`missing leading whitespace before encoded-word`) auf `Content-Type` /
+`Content-Disposition` werden als nicht-blockierende `header_defect_warnings`
+erfasst, sofern `part.defects` leer ist, der Dateiname surrogatfrei dekodiert
+und die Payload intakt extrahiert wird; strukturelle/Payload-Defekte bleiben
+fail-closed. Die Draft-Reklassifikation
+behandelt `MimeStructureError` elementlokal als `handoff_invalid` mit Review/INBOX.
 Der bisherige Leerinput-Vertrag und die Transportpfade bleiben unverändert.
 Details: [Mail-Desk L2](../../skills/mail-desk/docs/system-map/README.md).
 
