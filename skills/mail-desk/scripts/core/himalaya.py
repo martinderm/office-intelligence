@@ -4205,7 +4205,8 @@ def search_mailbox(
     implicitly.
     """
     _validate_overall_deadline_seconds(overall_deadline_seconds)
-    query_str = query.strip().lower()
+    raw_query = query.strip()
+    query_str = raw_query.lower()
     target_mids = set(normalize_message_id(m) for m in message_ids) if message_ids else set()
     started_at = time.monotonic()
 
@@ -4294,13 +4295,6 @@ def search_mailbox(
                 # to the already-fetched listing (and bounded pagination on
                 # single-folder sweeps) when the server index misses it.
                 list_entries, list_next_page = decode_v3_envelope_output(out)
-                if not target_mids:
-                    if query_str:
-                        raise HimalayaInvocationError(
-                            SEARCH_QUERY_UNSUPPORTED_REASON,
-                            "The v3 adapter has no documented translation for a free-text search; the sweep stopped.",
-                        )
-                    return found_in_folder
                 matched_mids: set[str] = set()
                 seen_keys: set[tuple[str, str]] = set()
 
@@ -4329,6 +4323,40 @@ def search_mailbox(
                             "date": str(env.get("date") or ""),
                         }
                     )
+
+                if not target_mids:
+                    if not raw_query:
+                        return found_in_folder
+                    unsupported_msg = (
+                        "The v3 adapter has no documented translation for a free-text search; "
+                        "supported structured forms: subject <q>, from <v>, to <v>, mid <v>, "
+                        "date/after/before <D>, is <flag>, order by date asc|desc."
+                    )
+                    if raw_query.startswith("-"):
+                        raise HimalayaInvocationError(SEARCH_QUERY_UNSUPPORTED_REASON, unsupported_msg)
+                    ensure_within_deadline()
+                    try:
+                        search_out = run_himalaya(
+                            ["-o", "json", "envelope", "list", "-f", fld, "-s", str(page_size), raw_query],
+                            account=account,
+                            timeout=30,
+                        )
+                    except HimalayaInvocationError as exc:
+                        if exc.reason_code == SEARCH_QUERY_UNSUPPORTED_REASON:
+                            raise HimalayaInvocationError(
+                                SEARCH_QUERY_UNSUPPORTED_REASON,
+                                unsupported_msg,
+                            ) from None
+                        if exc.reason_code in (
+                            "himalaya_timeout",
+                            himalaya_normalize.JSON_INCOMPATIBLE_REASON,
+                        ):
+                            raise
+                        return found_in_folder
+                    entries, _next_page = decode_v3_envelope_output(search_out)
+                    for env in entries:
+                        _record_v3_match(env)
+                    return found_in_folder
 
                 for wanted_mid in sorted(target_mids):
                     ensure_within_deadline()

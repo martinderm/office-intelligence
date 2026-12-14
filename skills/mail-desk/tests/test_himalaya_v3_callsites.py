@@ -685,6 +685,139 @@ class V3SearchRefusalTests(unittest.TestCase):
         self.assertEqual("himalaya_json_incompatible", raised.exception.reason_code)
 
 
+class V3StructuredSearchTests(unittest.TestCase):
+    """Documented structured queries translate & execute via ``envelope search`` under v3."""
+
+    def test_structured_subject_query_with_umlaut_translates_and_executes(self) -> None:
+        transport = V3MailboxTransport(
+            envelopes={
+                "INBOX": [
+                    v3_envelope("41", message_id="privacy@example.org", subject="Datenschutzerklärung 2026"),
+                    v3_envelope("42", message_id="other@example.org", subject="Unrelated"),
+                ]
+            }
+        )
+        with patched_himalaya(transport):
+            results = himalaya.search_mailbox(
+                query="subject Datenschutzerklärung",
+                folders=["INBOX"],
+                threads=1,
+            )
+        self.assertEqual(1, len(results))
+        self.assertEqual("41", results[0]["envelope_id"])
+        self.assertEqual("privacy@example.org", results[0]["message_id"])
+        self.assertEqual("INBOX", results[0]["folder"])
+        search_calls = [argv for argv in mailbox_commands(transport) if parse_command(argv).name == "envelope search"]
+        self.assertEqual(1, len(search_calls))
+        command = parse_command(search_calls[0])
+        self.assertEqual("INBOX", command.option("-m", "--mailbox"))
+        self.assertIn("--json", search_calls[0])
+        self.assertTrue(
+            any(tok.lower() == "subject:datenschutzerklärung" for tok in command.positionals),
+            f"expected translated subject:datenschutzerklärung in {command.positionals!r}",
+        )
+        assert_no_v1_tokens(self, search_calls[0])
+
+    def test_structured_subject_ascii_phrase_query_translates_and_executes(self) -> None:
+        transport = V3MailboxTransport(
+            envelopes={
+                "Archive": [
+                    v3_envelope("51", message_id="ascii@example.org", subject="Re: ASCII test report"),
+                    v3_envelope("52", message_id="other@example.org", subject="ASCII only"),
+                ]
+            }
+        )
+        with patched_himalaya(transport):
+            results = himalaya.search_mailbox(
+                query="subject ASCII test",
+                folders=["Archive"],
+                page_size=25,
+                threads=1,
+            )
+        self.assertEqual(1, len(results))
+        self.assertEqual("51", results[0]["envelope_id"])
+        self.assertEqual("Archive", results[0]["folder"])
+        search_calls = [argv for argv in mailbox_commands(transport) if parse_command(argv).name == "envelope search"]
+        self.assertEqual(1, len(search_calls))
+        command = parse_command(search_calls[0])
+        self.assertEqual("Archive", command.option("-m", "--mailbox"))
+        self.assertEqual("25", command.option("-s", "--page-size"))
+        self.assertTrue(
+            any(tok.lower() == 'subject:"ascii test"' for tok in command.positionals),
+            f"expected translated subject:\"ascii test\" in {command.positionals!r}",
+        )
+        assert_no_v1_tokens(self, search_calls[0])
+
+    def test_structured_from_query_with_explicit_folder_translates_and_executes(self) -> None:
+        transport = V3MailboxTransport(
+            envelopes={
+                "INBOX": [
+                    v3_envelope(
+                        "61",
+                        message_id="inbox@example.org",
+                        from_name="Other",
+                        from_email="other@example.org",
+                        subject="Noise",
+                    )
+                ],
+                "Newsletter": [
+                    v3_envelope(
+                        "62",
+                        message_id="news@example.org",
+                        from_name="Frauensolidaritaet",
+                        from_email="info@frauensolidaritaet.org",
+                        subject="Rundbrief",
+                    )
+                ],
+            }
+        )
+        with patched_himalaya(transport):
+            results = himalaya.search_mailbox(
+                query="from frauensolidaritaet",
+                folders=["Newsletter"],
+                threads=1,
+            )
+        self.assertEqual(1, len(results))
+        self.assertEqual("62", results[0]["envelope_id"])
+        self.assertEqual("Newsletter", results[0]["folder"])
+        self.assertEqual("news@example.org", results[0]["message_id"])
+        search_calls = [argv for argv in mailbox_commands(transport) if parse_command(argv).name == "envelope search"]
+        self.assertEqual(1, len(search_calls))
+        command = parse_command(search_calls[0])
+        self.assertEqual("Newsletter", command.option("-m", "--mailbox"))
+        self.assertEqual(["from:frauensolidaritaet"], command.positionals)
+        assert_no_v1_tokens(self, search_calls[0])
+
+    def test_free_text_query_with_umlaut_still_fails_closed(self) -> None:
+        transport = V3MailboxTransport()
+        with patched_himalaya(transport):
+            with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                himalaya.search_mailbox(
+                    query="Datenschutzerklärung ohne Präfix",
+                    folders=["INBOX"],
+                    threads=1,
+                )
+        self.assertEqual(himalaya.SEARCH_QUERY_UNSUPPORTED_REASON, raised.exception.reason_code)
+
+    def test_leading_dash_query_fails_closed_without_option_injection(self) -> None:
+        for bad_query in ("-foo", "-f Trash", "--page-token=abc", "--sort=oldest-first"):
+            with self.subTest(query=bad_query):
+                transport = V3MailboxTransport(
+                    envelopes={"INBOX": [v3_envelope("71", message_id="m@example.org", subject="Any")]}
+                )
+                with patched_himalaya(transport):
+                    with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                        himalaya.search_mailbox(
+                            query=bad_query,
+                            folders=["INBOX"],
+                            threads=1,
+                        )
+                self.assertEqual(himalaya.SEARCH_QUERY_UNSUPPORTED_REASON, raised.exception.reason_code)
+                cmds = [parse_command(argv) for argv in mailbox_commands(transport)]
+                self.assertEqual(["envelope list"], [cmd.name for cmd in cmds])
+                self.assertNotIn("envelope search", [cmd.name for cmd in cmds])
+
+
 class V3FlagCommandTests(unittest.TestCase):
     """``flag add`` uses the mandatory ``--flag`` option; ``deleted`` fails closed."""
 

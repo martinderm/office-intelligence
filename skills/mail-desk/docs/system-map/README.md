@@ -65,6 +65,14 @@ bleibt auf `get_oldest_envelopes()`). `scripts/core/himalaya_profile.py::_transl
 `date:..<D>` und weist leere, Whitespace-haltige oder `..`-Werte fail-closed mit
 `himalaya_search_query_unsupported` ab.
 
+**Issue #186 (v3-strukturierte Suchabfragen in `search_mailbox()`):**
+`scripts/core/himalaya.py::search_mailbox()` leitet unter `PROFILE_V3` bei fehlenden
+`target_mids` dokumentierte strukturierte Suchabfragen (`subject`, `from`, `to`, `mid`,
+`date`/`after`/`before`, `is`, `order by date asc|desc` inkl. UTF-8/Umlauten) über
+`core/himalaya_profile.py` an `envelope search` weiter und gibt die dekodierten Treffer
+zurück; echte Freitext-Queries ohne strukturierte Syntax scheitern weiterhin fail-closed
+mit `SEARCH_QUERY_UNSUPPORTED_REASON` samt Hinweis auf die unterstützten Formen.
+
 **Issue #149 (Progressive-Disclosure-Modularisierung):** `SKILL.md` ist als kompakter
 Router gegliedert und lagert Detailverträge verlustfrei in vier neue Referenzen
 (`references/drafts-and-attachments.md`, `references/injection-barrier.md`,
