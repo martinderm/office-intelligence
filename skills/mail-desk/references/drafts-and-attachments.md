@@ -157,9 +157,14 @@ Journal-Eintrag. **CRLF-Normalisierung:** Himalaya 1.2.0 liest stdin zeilenweise
 setzt mit CRLF zusammen und entfernt jedes `\r`; deshalb wird die Mail **vor**
 dem APPEND auf kanonisches CRLF normalisiert (genau ein abschließendes CRLF falls
 fehlend, Leerzeilen am Ende bleiben) und die Journal-/Ergebnis-Angabe `source`
-nennt Zeilenende-Form sowie SHA-256 von Quelle und Normalform. Der Nachweis ist
-semantisch (Header-Folge, Teil-Header-Werte je MIME-Teil [`part[n]:header:<name>`],
-Text **mit** abschließenden Zeilenumbrüchen, Anhang-Name/Typ/Größe/SHA-256),
+nennt Zeilenende-Form sowie SHA-256 von Quelle und Normalform. Vor dem APPEND werden
+nicht-ASCII-Header (`Subject` und Display-Names, während `Message-ID`, `In-Reply-To`
+und `References` reines ASCII bleiben) RFC-2047-kodiert (`encode_headers_for_append`).
+Der Nachweis ist semantisch (Header-Folge mit RFC-2047- und Adress-Normalisierung,
+Teil-Header-Werte je MIME-Teil [`part[n]:header:<name>`],
+Text **mit** abschließenden Zeilenumbrüchen — bei `8bit`-UTF-8-Texten tolerant gegenüber
+benigner `8bit`→`quoted-printable`/`base64`-Umkodierung und höchstens einem
+abschließenden `\n`, Anhang-Name/Typ/Größe/SHA-256),
 nicht bytegleich. Offline modelliert, kein Live-Nachweis.
 
 Details: [`cli-operations.md`](cli-operations.md),

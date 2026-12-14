@@ -979,7 +979,7 @@ def save_raw_draft(
         "normalized_sha256": prepared.normalized_sha256,
     }
     return _append_and_verify(
-        raw_message=prepared.text,
+        raw_message=dre.encode_headers_for_append(prepared.text),
         normalized_id=prepared.message_id,
         date_header=prepared.date,
         subject=prepared.subject,

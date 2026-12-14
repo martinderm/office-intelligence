@@ -40,7 +40,9 @@ import re
 import unicodedata
 from collections import Counter
 from dataclasses import dataclass, field
+from email.header import Header, decode_header, make_header
 from email.policy import SMTPUTF8
+from email.utils import formataddr
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
@@ -812,6 +814,183 @@ def load_raw_eml(workspace_root: Any, path: Any) -> PreparedRawEml:
     return dataclasses.replace(validate_raw_eml(data), source_path="/".join(segments))
 
 
+_ADDRESS_HEADERS = frozenset({"from", "sender", "reply-to", "to", "cc", "bcc"})
+_ID_HEADERS = frozenset({"message-id", "in-reply-to", "references"})
+_BENIGN_8BIT_REENCODINGS = frozenset({"8bit", "quoted-printable", "base64"})
+
+
+def _encode_address_header(name: str, unfolded_value: str) -> str:
+    """RFC 2047 encode non-ASCII display names in an address header while keeping addr-specs ASCII."""
+    header = SMTPUTF8.header_factory(name, unfolded_value.lstrip(" \t"))
+    if header.defects or not header.groups:
+        raise ValueError("malformed address header")
+    group_texts: list[str] = []
+    for group in header.groups:
+        addr_texts: list[str] = []
+        for address in group.addresses:
+            if not address.addr_spec or not address.addr_spec.isascii():
+                raise ValueError("non-ASCII addr-spec")
+            display = address.display_name or ""
+            if display and not display.isascii():
+                encoded_display = Header(display, "utf-8").encode(linesep="\r\n")
+                last_line = encoded_display.rsplit("\r\n", 1)[-1]
+                sep = "\r\n " if len(last_line) + len(address.addr_spec) + 3 > 76 else " "
+                addr_texts.append(f"{encoded_display}{sep}<{address.addr_spec}>")
+            else:
+                addr_texts.append(formataddr((display, address.addr_spec)))
+        joined = ", ".join(addr_texts)
+        if group.display_name:
+            gname = group.display_name
+            if not gname.isascii():
+                gname = Header(gname, "utf-8").encode(linesep="\r\n")
+            group_texts.append(f"{gname}: {joined};")
+        else:
+            group_texts.append(joined)
+    return f"{name}: {', '.join(group_texts)}"
+
+
+def encode_headers_for_append(text: str) -> str:
+    """RFC 2047 encode non-ASCII headers (e.g. Subject, display names) before IMAP APPEND.
+
+    ``Message-ID``, ``In-Reply-To``, and ``References`` are never modified and remain pure ASCII.
+    Pure-ASCII headers are preserved verbatim.
+    """
+    header_block, sep, body = text.partition("\r\n\r\n")
+    if not sep:
+        return text
+    raw_lines = header_block.split("\r\n")
+    grouped_lines: list[tuple[str, list[str]]] = []
+    for line in raw_lines:
+        if line[:1] in (" ", "\t") and grouped_lines:
+            grouped_lines[-1][1].append(line)
+            continue
+        name, _, _ = line.partition(":")
+        grouped_lines.append((name, [line]))
+
+    out_lines: list[str] = []
+    for name, lines in grouped_lines:
+        lower = name.casefold()
+        unfolded_value = "".join(
+            [lines[0].partition(":")[2], *lines[1:]]
+        )
+        if lower in _ID_HEADERS or unfolded_value.isascii():
+            out_lines.extend(lines)
+            continue
+        if lower in _ADDRESS_HEADERS:
+            try:
+                out_lines.append(_encode_address_header(name, unfolded_value))
+                continue
+            except Exception:  # noqa: BLE001 - fall back to unstructured RFC 2047 encoding
+                pass
+        encoded = Header(unfolded_value.lstrip(" \t"), "utf-8", header_name=name).encode(linesep="\r\n")
+        out_lines.append(f"{name}: {encoded}")
+    return "\r\n".join(out_lines) + sep + body
+
+
+def _decode_rfc2047_for_compare(name: str, value: str) -> str:
+    """Decode RFC 2047 encoded-words for semantic header comparison (never for ID headers)."""
+    if name in _ID_HEADERS or "=?" not in value:
+        return value
+    try:
+        return _squash(str(make_header(decode_header(value))))
+    except Exception:  # noqa: BLE001 - fall back to raw squashed value
+        return value
+
+
+def _decode_rfc2047_preserving_address_quotes(value: str) -> str:
+    """Decode RFC 2047 encoded-words, quoting decoded runs that contain address delimiters."""
+    if "=?" not in value:
+        return value
+    try:
+        parts = decode_header(value)
+    except Exception:  # noqa: BLE001
+        return value
+    merged: list[tuple[str, bool]] = []
+    for raw_bytes, charset in parts:
+        text = raw_bytes.decode(charset or "utf-8", errors="replace") if isinstance(raw_bytes, bytes) else str(raw_bytes)
+        is_encoded = charset is not None
+        if merged and is_encoded and merged[-1][1]:
+            merged[-1] = (merged[-1][0] + text, True)
+        else:
+            merged.append((text, is_encoded))
+    out: list[str] = []
+    for text, is_encoded in merged:
+        if is_encoded and any(ch in text for ch in ',;"<>:'):
+            escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+            out.append(f'"{escaped}"')
+        else:
+            out.append(text)
+    return "".join(out)
+
+
+def _comparable_header_value(name: str, value: str) -> Any:
+    """Normalize a header value for semantic comparison (RFC 2047 + structured addresses)."""
+    if name in _ID_HEADERS:
+        return value
+    if name in _ADDRESS_HEADERS and "(" not in value:
+        try:
+            decoded = _decode_rfc2047_preserving_address_quotes(value)
+            header = SMTPUTF8.header_factory(name, decoded)
+            if not header.defects and header.groups:
+                return tuple(
+                    (
+                        _squash(group.display_name or ""),
+                        tuple(
+                            (_squash(addr.display_name or ""), addr.addr_spec)
+                            for addr in group.addresses
+                        ),
+                    )
+                    for group in header.groups
+                )
+        except Exception:  # noqa: BLE001 - fall back to RFC 2047 text decoding
+            pass
+    return _decode_rfc2047_for_compare(name, value)
+
+
+def _is_utf8_8bit_text_headers(headers: list[tuple[str, str]]) -> bool:
+    """Return True if headers describe a ``text/plain`` ``charset=utf-8`` ``8bit`` entity."""
+    by_name = {name: value for name, value in headers}
+    if by_name.get("content-transfer-encoding", "").strip().lower() != "8bit":
+        return False
+    ct = by_name.get("content-type", "")
+    if not ct:
+        return False
+    try:
+        primary, raw_params = _parse_structured(ct, with_subtype=True)
+        params = _resolve_params(raw_params)
+    except RawEmlError:
+        return False
+    return primary == "text/plain" and params.get("charset", "").lower() == "utf-8"
+
+
+def _same_text_content_type(want_ct: str, got_ct: str) -> bool:
+    """Compare two Content-Type values case-insensitively for ``text/plain`` charset."""
+    try:
+        p1, r1 = _parse_structured(want_ct, with_subtype=True)
+        p2, r2 = _parse_structured(got_ct, with_subtype=True)
+        d1, d2 = _resolve_params(r1), _resolve_params(r2)
+    except RawEmlError:
+        return want_ct == got_ct
+    if p1 != p2 or p1 != "text/plain":
+        return want_ct == got_ct
+    n1 = {k: (v.lower() if k == "charset" else v) for k, v in d1.items()}
+    n2 = {k: (v.lower() if k == "charset" else v) for k, v in d2.items()}
+    return n1 == n2
+
+
+def _same_body_text(expected_body: str, actual_body: str, *, is_8bit_utf8: bool) -> bool:
+    """Compare decoded body text; tolerate at most one trailing newline difference on 8bit UTF-8."""
+    if expected_body == actual_body:
+        return True
+    if not is_8bit_utf8:
+        return False
+    if expected_body.endswith("\n") and expected_body[:-1] == actual_body:
+        return True
+    if actual_body.endswith("\n") and actual_body[:-1] == expected_body:
+        return True
+    return False
+
+
 def compare_stored_raw(stored: bytes, prepared: PreparedRawEml) -> list[str]:
     """Compare a stored message semantically with the prepared one; ``[]`` means every aspect matches.
 
@@ -832,26 +1011,81 @@ def compare_stored_raw(stored: bytes, prepared: PreparedRawEml) -> list[str]:
     if expected["structure"] != actual["structure"]:
         problems.append("structure")
 
-    def grouped(headers: list[tuple[str, str]]) -> dict[str, list[str]]:
-        result: dict[str, list[str]] = {}
+    top_8bit_utf8 = expected["structure"] == "text" and _is_utf8_8bit_text_headers(expected["headers"])
+    part1_8bit_utf8 = (
+        expected["structure"] == "mixed"
+        and bool(expected["parts"])
+        and _is_utf8_8bit_text_headers(expected["parts"][0])
+    )
+
+    def grouped(headers: list[tuple[str, str]]) -> dict[str, list[Any]]:
+        result: dict[str, list[Any]] = {}
         for name, value in headers:
-            result.setdefault(name, []).append(value)
+            result.setdefault(name, []).append(_comparable_header_value(name, value))
         return result
+
+    def header_seq(headers: list[tuple[str, str]]) -> list[tuple[str, Any]]:
+        return [(name, _comparable_header_value(name, value)) for name, value in headers]
 
     want, got = grouped(expected["headers"]), grouped(actual["headers"])
     for name in sorted(set(want) | set(got)):
-        if want.get(name) != got.get(name):
-            problems.append(f"header:{name}")
-    if not problems and expected["headers"] != actual["headers"]:
+        w_vals, g_vals = want.get(name), got.get(name)
+        if w_vals == g_vals:
+            continue
+        if (
+            top_8bit_utf8
+            and name == "content-transfer-encoding"
+            and g_vals is not None
+            and len(g_vals) == 1
+            and g_vals[0].lower() in _BENIGN_8BIT_REENCODINGS
+        ):
+            continue
+        if (
+            top_8bit_utf8
+            and name == "content-type"
+            and w_vals is not None
+            and g_vals is not None
+            and len(w_vals) == 1
+            and len(g_vals) == 1
+            and _same_text_content_type(w_vals[0], g_vals[0])
+        ):
+            continue
+        problems.append(f"header:{name}")
+    if not problems and [n for n, _ in header_seq(expected["headers"])] != [n for n, _ in header_seq(actual["headers"])]:
         problems.append("header_order")
     if len(expected["parts"]) == len(actual["parts"]):
         for number, (want_part, got_part) in enumerate(zip(expected["parts"], actual["parts"]), start=1):
             want_names, got_names = grouped(want_part), grouped(got_part)
-            differing = [name for name in sorted(set(want_names) | set(got_names)) if want_names.get(name) != got_names.get(name)]
+            differing: list[str] = []
+            for name in sorted(set(want_names) | set(got_names)):
+                w_vals, g_vals = want_names.get(name), got_names.get(name)
+                if w_vals == g_vals:
+                    continue
+                if (
+                    number == 1
+                    and part1_8bit_utf8
+                    and name == "content-transfer-encoding"
+                    and g_vals is not None
+                    and len(g_vals) == 1
+                    and g_vals[0].lower() in _BENIGN_8BIT_REENCODINGS
+                ):
+                    continue
+                if (
+                    number == 1
+                    and part1_8bit_utf8
+                    and name == "content-type"
+                    and w_vals is not None
+                    and g_vals is not None
+                    and len(w_vals) == 1
+                    and len(g_vals) == 1
+                    and _same_text_content_type(w_vals[0], g_vals[0])
+                ):
+                    continue
+                differing.append(name)
             problems.extend(f"part[{number}]:header:{name}" for name in differing)
-            if not differing and want_part != got_part:
+            if not differing and [n for n, _ in header_seq(want_part)] != [n for n, _ in header_seq(got_part)]:
                 problems.append(f"part[{number}]:header_order")
-    if expected["body"] != actual["body"]:
+    if not _same_body_text(expected["body"], actual["body"], is_8bit_utf8=(top_8bit_utf8 or part1_8bit_utf8)):
         problems.append("body:text")
     if len(expected["attachments"]) != len(actual["attachments"]):
         problems.append(f"attachment_count:{len(actual['attachments'])}!={len(expected['attachments'])}")
@@ -873,6 +1107,7 @@ __all__ = [
     "RAW_EML_SUFFIX",
     "RawEmlError",
     "compare_stored_raw",
+    "encode_headers_for_append",
     "load_raw_eml",
     "validate_raw_eml",
 ]

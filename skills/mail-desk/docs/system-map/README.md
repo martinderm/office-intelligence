@@ -2416,7 +2416,9 @@ fail-closed abgewiesen und der Parser wird nicht gepatcht, Struktur
 
 **Module und Verträge:**
 - [`scripts/core/draft_raw_eml.py`](../../scripts/core/draft_raw_eml.py) (neu): `validate_raw_eml` (rein),
-  `load_raw_eml` (Pfad, `.eml`, gemeinsamer Leser), `compare_stored_raw` (semantischer Vergleich,
+  `load_raw_eml` (Pfad, `.eml`, gemeinsamer Leser), `encode_headers_for_append` (RFC-2047-Kodierung nicht-ASCII-haltiger
+  Header wie `Subject` und Display-Names vor IMAP `APPEND`, `Message-ID`/`In-Reply-To`/`References` bleiben reines ASCII),
+  `compare_stored_raw` (semantischer Vergleich,
   Codes `structure`, `header:<name>`, `header_order`, `part[n]:header:<name>`, `part[n]:header_order`,
   `body:text`, `attachment_count:<n>!=<m>`, `attachment[i]:<feld>`, `stored:<reason>`), `PreparedRawEml`,
   `RawEmlError`, `MAX_MIME_PARTS = 64`.
@@ -2438,7 +2440,7 @@ abschließenden CRLF; Leerzeilen am Ende bleiben. Das eine Transport-CRLF des be
 Ergebnis und Journal weisen Zeilenende-Form sowie SHA-256 von Quelle und Normalform aus; ein von der Quelle
 abweichender gespeicherter Bytestrom ist damit erwartet, ein von der Normalform abweichender nicht.
 Der Textvergleich im Rücklesen behält abschließende Zeilenumbrüche (`Text\r\n\r\n\r\n` ≠ `Text\r\n`); nur die Form
-des Zeilenendes (LF/CRLF/einzelnes CR, auch nach dem Dekodieren) ist neutral. Die Teil-Header-Werte jedes MIME-Teils
+des Zeilenendes (LF/CRLF/einzelnes CR, auch nach dem Dekodieren) ist neutral. Bei `8bit`-UTF-8-Textentwürfen (`text/plain; charset=utf-8` + `Content-Transfer-Encoding: 8bit`) toleriert `compare_stored_raw` zudem benigne Server-Kanonisierung (`8bit` → `quoted-printable`/`base64`, `charset`-Schreibweise sowie höchstens ein einzelnes abschließendes `\n`), während echte Kürzung oder Inhaltsänderung weiterhin mit `body:text` fehlschlägt; RFC-2047-kodierte Header werden beim Vergleich dekodiert. Die Teil-Header-Werte jedes MIME-Teils
 (`Content-ID`, `Content-Description`, `Content-Transfer-Encoding`, `Content-Type` samt `charset`, `Content-Disposition`,
 `Content-Language`, `Content-Location`, jeder weitere Teil-Header) sind Teil des Rücklesevergleichs
 (`part[n]:header:<name>`, `part[n]:header_order`). Zusätzlich gilt das gesamte Profil - Teil-Header-Prüfung, MIME-Werte,

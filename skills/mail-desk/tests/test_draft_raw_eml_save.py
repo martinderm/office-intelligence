@@ -16,9 +16,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import quopri
+import re
 import subprocess
 import sys
 import unittest
+from email.header import decode_header, make_header
 from pathlib import Path
 from unittest.mock import patch
 
@@ -88,8 +91,9 @@ class SuccessTests(RawHarness):
         self.assertEqual("plain", tokens[tokens.index("-o") + 1])
         self.assertEqual("Drafts", tokens[tokens.index("-f") + 1])
         self.assertEqual("demo", tokens[tokens.index("-a") + 1])
-        self.assertEqual(self.eml + b"\r\n", self.box.saved_payloads[0], "canonical CRLF message + one transport CRLF")
-        self.assertEqual([self.eml.decode("utf-8")], self.box.stored(), "stored equals the prepared message")
+        expected_wire = dre.encode_headers_for_append(self.eml.decode("utf-8"))
+        self.assertEqual(expected_wire.encode("utf-8") + b"\r\n", self.box.saved_payloads[0], "canonical CRLF message + one transport CRLF")
+        self.assertEqual([expected_wire], self.box.stored(), "stored equals the wire-encoded prepared message")
         self.assertEqual("42", result["envelope_id"])
         self.assertEqual("Drafts", result["folder"])
         self.assertEqual(MESSAGE_ID, result["message_id"])
@@ -98,7 +102,7 @@ class SuccessTests(RawHarness):
         self.assertEqual("Sat, 07 Nov 2026 12:00:00 +0100", result["date"])
         self.assertEqual(1, result["attachment_count"])
         self.assertEqual(hashlib.sha256(BINARY).hexdigest(), result["attachments"][0]["sha256"])
-        self.assertEqual(len(self.eml), result["size_bytes"])
+        self.assertEqual(len(expected_wire.encode("utf-8")), result["size_bytes"])
         self.assertEqual("content", result["verified"])
         self.assertEqual(
             {"path": EML_PATH, "line_endings": "crlf", "normalized": False,
@@ -116,7 +120,7 @@ class SuccessTests(RawHarness):
         saves = [c for c in spy.call_args_list if c.args and c.args[0][:2] == ["message", "save"]]
         self.assertEqual(1, len(saves))
         kwargs = saves[0].kwargs
-        self.assertEqual(self.eml + b"\r\n", kwargs["stdin_bytes"])
+        self.assertEqual(dre.encode_headers_for_append(self.eml.decode("utf-8")).encode("utf-8") + b"\r\n", kwargs["stdin_bytes"])
         self.assertEqual(1, kwargs["max_retries"])
         self.assertEqual(["-o", "plain"], saves[0].args[0][2:4])
         mutating = [c for c, _ in self.box.calls if any(w in c for w in ("save", "flag", "expunge", "move", "copy", "delete"))]
@@ -128,8 +132,9 @@ class SuccessTests(RawHarness):
         self.assertNotEqual(crlf, lf)
         self.put("data/inbound/lf.eml", lf)
         result = self.save_raw("data/inbound/lf.eml")
-        self.assertEqual(crlf + b"\r\n", self.box.saved_payloads[0])
-        self.assertEqual([crlf.decode("utf-8")], self.box.stored())
+        expected_wire = dre.encode_headers_for_append(crlf.decode("utf-8"))
+        self.assertEqual(expected_wire.encode("utf-8") + b"\r\n", self.box.saved_payloads[0])
+        self.assertEqual([expected_wire], self.box.stored())
         self.assertEqual("lf", result["source"]["line_endings"])
         self.assertTrue(result["source"]["normalized"])
         self.assertEqual(hashlib.sha256(lf).hexdigest(), result["source"]["source_sha256"])
@@ -139,7 +144,7 @@ class SuccessTests(RawHarness):
         data = make_eml(body="Text\n\n\n")
         self.put("data/inbound/blank.eml", data)
         self.save_raw("data/inbound/blank.eml")
-        self.assertEqual([data.decode("utf-8")], self.box.stored())
+        self.assertEqual([dre.encode_headers_for_append(data.decode("utf-8"))], self.box.stored())
 
     def test_an_explicit_target_folder_is_used(self) -> None:  # S5
         result = self.save_raw(folder="Sent")
@@ -180,7 +185,7 @@ class SuccessTests(RawHarness):
         self.put("data/inbound/text.eml", data)
         result = self.save_raw("data/inbound/text.eml")
         self.assertEqual(0, result["attachment_count"])
-        self.assertEqual([data.decode("utf-8")], self.box.stored())
+        self.assertEqual([dre.encode_headers_for_append(data.decode("utf-8"))], self.box.stored())
 
 
 class BindingTests(RawHarness):
@@ -360,7 +365,7 @@ class MailboxFailureTests(RawHarness):
     def test_a_stored_copy_that_differs_semantically_is_never_reported_as_success(self) -> None:  # U5
         mutations = {
             "body": lambda raw: raw.replace("Anbei die Unterlagen.", "Anbei die Unterlagen!"),
-            "subject": lambda raw: raw.replace("Subject: Angebot", "Subject: Anderes"),
+            "subject": lambda raw: re.sub(r"^Subject:.*$", "Subject: Anderes", raw, count=1, flags=re.MULTILINE),
             "extra header": lambda raw: raw.replace("Date:", "X-Server: added\r\nDate:", 1),
             "attachment bytes": lambda raw: raw.replace("AAEC", "AAED", 1),
             "attachment dropped": lambda raw: raw[: raw.index("--===============")] + "--===============",
@@ -405,6 +410,147 @@ class MailboxFailureTests(RawHarness):
         self.assertNotIn(SECRET, probe(raised.exception))
         text = (self.root / "data" / "mail-desk" / drafts.DRAFT_JOURNAL_FILENAME).read_text(encoding="utf-8")
         self.assertNotIn(SECRET, text)
+
+
+class Utf8AndEightBitVerificationTests(RawHarness):
+    def test_eight_bit_utf8_text_passes_when_server_normalizes_trailing_newline(self) -> None:
+        body = "Sehr geehrte Damen und Herren,\r\n\r\n„Qualität“ → Prüfung für Ä/Ö/Ü/ß.\r\n"
+        eml = (
+            "From: me@example.org\r\n"
+            "To: a@example.org\r\n"
+            "Subject: 8bit Test\r\n"
+            "Date: Sat, 07 Nov 2026 12:00:00 +0100\r\n"
+            "Message-ID: <eightbit-nl@example.org>\r\n"
+            "MIME-Version: 1.0\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n"
+            "Content-Transfer-Encoding: 8bit\r\n"
+            "\r\n"
+            f"{body}"
+        ).encode("utf-8")
+        self.put("data/inbound/8bit_tail.eml", eml)
+        self.box.mutate_stored = lambda raw: raw.rstrip("\r\n")
+        result = self.save_raw("data/inbound/8bit_tail.eml")
+        self.assertEqual("content", result["verified"])
+        prepared = dre.validate_raw_eml(eml)
+        self.assertEqual([], dre.compare_stored_raw(eml.decode("utf-8").replace("\r\n", "\n").rstrip("\n").encode("utf-8"), prepared))
+
+    def test_eight_bit_utf8_text_passes_when_server_reencodes_as_quoted_printable(self) -> None:
+        body = "Hallo „Welt“ – Prüfung → Überschrift für Ä/Ö/Ü/ß.\r\n"
+        eml = (
+            "From: me@example.org\r\n"
+            "To: a@example.org\r\n"
+            "Subject: 8bit QP Test\r\n"
+            "Date: Sat, 07 Nov 2026 12:00:00 +0100\r\n"
+            "Message-ID: <eightbit-qp@example.org>\r\n"
+            "MIME-Version: 1.0\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n"
+            "Content-Transfer-Encoding: 8bit\r\n"
+            "\r\n"
+            f"{body}"
+        ).encode("utf-8")
+        self.put("data/inbound/8bit_qp.eml", eml)
+
+        def to_qp(raw: str) -> str:
+            head, sep, raw_body = raw.partition("\r\n\r\n")
+            head = head.replace("Content-Transfer-Encoding: 8bit", "Content-Transfer-Encoding: quoted-printable")
+            qp_body = quopri.encodestring(raw_body.encode("utf-8")).decode("ascii")
+            return f"{head}{sep}{qp_body}"
+
+        self.box.mutate_stored = to_qp
+        result = self.save_raw("data/inbound/8bit_qp.eml")
+        self.assertEqual("content", result["verified"])
+        prepared = dre.validate_raw_eml(eml)
+        self.assertEqual([], dre.compare_stored_raw(to_qp(eml.decode("utf-8")).encode("utf-8"), prepared))
+
+    def test_non_ascii_utf8_subject_is_rfc2047_encoded_before_append_and_verifies(self) -> None:
+        subject = "Re: Fragen zgbl. Datenschutzerklärung – Frauen*solidarität"
+        eml = (
+            "From: me@example.org\r\n"
+            "To: a@example.org\r\n"
+            f"Subject: {subject}\r\n"
+            "Date: Sat, 07 Nov 2026 12:00:00 +0100\r\n"
+            "Message-ID: <reply-187@example.org>\r\n"
+            "In-Reply-To: <orig-187@example.org>\r\n"
+            "References: <root-187@example.org> <orig-187@example.org>\r\n"
+            "MIME-Version: 1.0\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n"
+            "Content-Transfer-Encoding: 8bit\r\n"
+            "\r\n"
+            "Antwort mit Umlauten: äöüß.\r\n"
+        ).encode("utf-8")
+        self.put("data/inbound/utf8_subject.eml", eml)
+        result = self.save_raw("data/inbound/utf8_subject.eml")
+        self.assertEqual("content", result["verified"])
+        self.assertEqual(subject, result["subject"])
+
+        appended = self.box.saved_payloads[0].decode("utf-8")
+        header_block = appended.split("\r\n\r\n", 1)[0]
+        header_lines = header_block.split("\r\n")
+        subject_lines: list[str] = []
+        in_subject = False
+        for line in header_lines:
+            if line.lower().startswith("subject:"):
+                in_subject = True
+                subject_lines.append(line)
+            elif in_subject and line[:1] in (" ", "\t"):
+                subject_lines.append(line)
+            else:
+                in_subject = False
+        subject_header = "\r\n".join(subject_lines)
+        self.assertTrue(subject_header.isascii(), f"Subject header on wire must be ASCII RFC 2047: {subject_header!r}")
+        self.assertIn("=?utf-8?", subject_header.lower())
+        raw_subject_value = subject_header.split(":", 1)[1].strip()
+        self.assertEqual(subject, str(make_header(decode_header(raw_subject_value))))
+        self.assertIn("Message-ID: <reply-187@example.org>\r\n", header_block)
+        self.assertIn("In-Reply-To: <orig-187@example.org>\r\n", header_block)
+        self.assertIn("References: <root-187@example.org> <orig-187@example.org>\r\n", header_block)
+
+    def test_quoted_and_long_non_ascii_display_names_round_trip_cleanly(self) -> None:
+        long_name = "Ä" * 400
+        eml = (
+            f'From: "{long_name}" <me@example.org>\r\n'
+            'To: "Müller, Jürgen" <to@example.org>\r\n'
+            "Subject: Quoted and Long Display Name\r\n"
+            "Date: Sat, 07 Nov 2026 12:00:00 +0100\r\n"
+            "Message-ID: <long-display-187@example.org>\r\n"
+            "MIME-Version: 1.0\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n"
+            "Content-Transfer-Encoding: 8bit\r\n"
+            "\r\n"
+            "Inhalt mit Umlauten: äöüß.\r\n"
+        ).encode("utf-8")
+        self.put("data/inbound/long_display.eml", eml)
+        result = self.save_raw("data/inbound/long_display.eml")
+        self.assertEqual("content", result["verified"])
+
+        wire = dre.encode_headers_for_append(eml.decode("utf-8")).encode("utf-8")
+        for line in wire.split(b"\r\n"):
+            self.assertLessEqual(len(line), dre.MAX_LINE_BYTES)
+        self.assertEqual([], dre.compare_stored_raw(wire, dre.validate_raw_eml(eml)))
+
+    def test_eight_bit_utf8_negative_cases_still_fail_with_body_text(self) -> None:
+        base_body = "Erste Zeile mit Äöü.\r\nZweite Zeile „Qualität“ → Ende.\r\n\r\n\r\n"
+        eml = (
+            "From: me@example.org\r\n"
+            "To: a@example.org\r\n"
+            "Subject: 8bit Negative Test\r\n"
+            "Date: Sat, 07 Nov 2026 12:00:00 +0100\r\n"
+            "Message-ID: <eightbit-neg@example.org>\r\n"
+            "MIME-Version: 1.0\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n"
+            "Content-Transfer-Encoding: 8bit\r\n"
+            "\r\n"
+            f"{base_body}"
+        ).encode("utf-8")
+        prepared = dre.validate_raw_eml(eml)
+        cases = {
+            "truncated": eml.replace("Zweite Zeile „Qualität“ → Ende.\r\n\r\n\r\n".encode("utf-8"), b""),
+            "changed text": eml.replace("Qualität".encode("utf-8"), "Qualitaet".encode("utf-8")),
+            "two dropped trailing newlines": eml[:-4],
+        }
+        for label, stored in cases.items():
+            with self.subTest(label):
+                self.assertEqual(["body:text"], dre.compare_stored_raw(stored, prepared))
 
 
 if __name__ == "__main__":

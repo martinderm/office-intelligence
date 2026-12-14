@@ -766,8 +766,8 @@ Teil-Header geparst wird (`raw_eml_part_count_exceeded`; das Produktlimit bleibt
 doppelte Message-ID, Fremdkodierung, Limitüberschreitung, ungültige Adresse oder ungültiges Datum stoppen vor
 jedem Mailbox-Kontakt. Die Mail wird vor dem APPEND zu kanonischem CRLF normalisiert, weil Himalaya 1.2.0 stdin
 zeilenweise liest und mit CRLF neu verbindet; Zeilenende-Form und SHA-256 von Quelle und Normalform stehen
-in Ergebnis und Journal. Der Nachweis ist semantisch (Header-Folge, Teil-Header-Werte jedes MIME-Teils, Text samt
-abschließenden Zeilenumbrüchen, Anhang-Name/Typ/Größe/SHA-256), nicht bytegleich. Kein HTML/Alternative, kein Replace für Rohmails, kein Live-Nachweis (synthetische
+in Ergebnis und Journal. Vor dem APPEND werden nicht-ASCII-Header (`Subject` und Display-Names, während `Message-ID`/`In-Reply-To`/`References` reines ASCII bleiben) per RFC 2047 kodiert (`encode_headers_for_append`). Der Nachweis ist semantisch (Header-Folge mit RFC-2047-Dekodierung, Teil-Header-Werte jedes MIME-Teils, Text samt
+abschließenden Zeilenumbrüchen mit Toleranz für benigne `8bit`→`quoted-printable`/`base64`-Umkodierung und einzelne Zeilenende-Normalisierung bei `8bit`-UTF-8-Text, Anhang-Name/Typ/Größe/SHA-256), nicht bytegleich. Kein HTML/Alternative, kein Replace für Rohmails, kein Live-Nachweis (synthetische
 Offline-Tests).
 
 L2: [Mail-Desk §42](../../skills/mail-desk/docs/system-map/README.md#42-issue-18--raw-eml-import-zweite-lieferung).
