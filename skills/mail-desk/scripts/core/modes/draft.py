@@ -614,10 +614,14 @@ def run_draft_mode(
         failed_reads = _manifest_failed_reads(manifest)
         failed_count = len(failed_reads)
         output_path = Path(output_file).expanduser().resolve()
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        write_json(output_path, manifest)
         total_drafted = len(manifest.get("items", []))
         is_empty = total_drafted == 0 and not quarantined and failed_count == 0
+        if is_empty:
+            if output_path.exists():
+                output_path.unlink()
+        else:
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(output_path, manifest)
         if failed_count:
             message = (
                 f"Draft stopped for review: {failed_count} envelope(s) could not be "

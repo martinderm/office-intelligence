@@ -25,6 +25,14 @@ def append_replies_needed_entry(data_dir: Path, entry: dict[str, Any]) -> None:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def append_pending_review_entry(data_dir: Path, entry: dict[str, Any]) -> None:
+    """Append entry to data/mail-desk/pending-review.jsonl."""
+    pending_path = data_dir / "pending-review.jsonl"
+    pending_path.parent.mkdir(parents=True, exist_ok=True)
+    with pending_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
 def resolve_case(
     data_dir: Path,
     message_id: str,

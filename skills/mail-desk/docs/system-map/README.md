@@ -3,6 +3,22 @@
 `scripts/diagnose_v3_list.py` is a one-attempt envelope-list diagnostic: only
 `--live` starts a mailbox process; output is redacted and there is no retry.
 
+**Issue #189 (Items 1, 3, 4 — Wrapper-Pacing, Phase-6-Hygiene & Final-Manifest-Stubs):**
+`scripts/mail_desk_batch_cli.py` exponiert `--allow-fewer` (`draft`),
+`--transport-pacing-ms`, `--transport-transient-backoff-s`, `--transport-start-budget`
+(`draft`/`execute`) sowie den `verify`-Modus (`--verify` in
+`scripts/mail_desk_batch_runner.py`). Optionale Transport-Defaults in
+`.agents/mail-desk-backend.json` (`scripts/core/readiness.py::load_workspace_backend_config`)
+werden bei ausgelassenen CLI-Flags geladen; explizite CLI-Flags überschreiben.
+`scripts/core/modes/draft.py` hinterlässt bei leerem Ergebnis (`total_drafted == 0`,
+ohne Quarantäne/Lesefehler) keine leere `batch-manifest.json`;
+`scripts/core/modes/execute.py` synchronisiert `keep_in_folder`/`review_required`-Items
+idempotent nach `pending-review.jsonl` (`scripts/core/action_log.py::append_pending_review_entry`),
+und ein sauber abgeschlossener `execute` archiviert `batch-manifest.json` deterministisch
+unter `data/mail-desk/archive/<iso-week>/`. Evidenz-Auto-Stubs beziehen `Kontext: [...]`
+vor dem Schreiben aus der final signierten `decision` (`subtopic`/Projekt) über
+`refresh_topic_evidence_from_decision()` bzw. `refresh_project_evidence_from_decision()`.
+
 **Issue #161 Lane 1a (`full_inventory`-Reduktion, Message-ID-Dedupe, Preview, `--order`):**
 `scripts/core/modes/draft.py::_bind_full_read_export()` überspringt bei `full_body=True`
 die zweite `full_inventory`-Export-Ausführung (`inspect_attachments=False`) und übernimmt

@@ -103,7 +103,7 @@ Konsument weiterbetrieben werden muss; nie für neue Aufrufer.
    Mailkontos vor komplexen Operationen.
 
 7. **Batch-CLI-Wrapper (`mail_desk_batch_cli.py`) — empfohlener Standardweg:**
-   **Empfohlener Standard** für `draft`, `execute`, `reconcile` und `sync-sent`.
+   **Empfohlener Standard** für `draft`, `execute`, `verify`, `reconcile` und `sync-sent`.
    Der Wrapper ruft den Batch-Runner auf, persistiert dessen Envelope (stdout) und
    Progress-Log (stderr) unter `<workspace>/tmp/mail-batch/` und emittiert
    stattdessen **nur** einen kompakten kanonischen Summary-Envelope. Damit bleibt
@@ -117,7 +117,19 @@ Konsument weiterbetrieben werden muss; nie für neue Aufrufer.
    diese Duplikation, weil er Runner-stdout/-stderr in Dateien umleitet und dem
    Caller ausschließlich den Summary-Envelope übergibt.
 
-   Modi: `draft`/`execute`/`reconcile`/`sync-sent`; kein beliebiger Runner-Passthrough.
+   Modi: `draft`/`execute`/`verify`/`reconcile`/`sync-sent`; kein beliebiger Runner-Passthrough.
+   Für `draft` und `execute` leitet der Wrapper optional `--transport-pacing-ms`,
+   `--transport-transient-backoff-s` und `--transport-start-budget` (sowie für
+   `draft` `--allow-fewer`) an den Runner weiter; sind die Pacing-/Budget-Flags
+   nicht explizit gesetzt, übernimmt der Wrapper optionale Defaults aus
+   `.agents/mail-desk-backend.json` (explizite CLI-Flags überschreiben die
+   Backend-Defaults). Ein sauber abgeschlossener `execute` archiviert ein
+   vorhandenes `data/mail-desk/batch-manifest.json` deterministisch unter
+   `data/mail-desk/archive/<iso-week>/`; `draft` ohne Kandidaten (`total_drafted == 0`,
+   ohne Quarantäne und ohne Lesefehler) hinterlässt keine leere
+   `batch-manifest.json`. `verify` prüft die Konsistenz von Index, Action-Log,
+   Evidenz und Zielordnern (`--verify`, optional `--batch-file`, Fail-closed ohne
+   verifizierbare Execute-Items/Manifeste).
    `--count` muss positiv sein (Default: `draft` 10, `sync-sent` 150). Bei `sync-sent` ist `count` ein
    **Item-Budget** (kein Tageslimit). `--since YYYY-MM-DD` ist der verifizierte Recovery-Start und
    erfordert `--account`; ohne `since` läuft `sync-sent` im bestehenden direkten `--sync-sent`-Modus.
@@ -210,6 +222,7 @@ Konsument weiterbetrieben werden muss; nie für neue Aufrufer.
    MAIL_DESK_SKILL=/path/to/installed/mail-desk   # installiertes Skill-Verzeichnis
    python3 "$MAIL_DESK_SKILL/scripts/mail_desk_batch_cli.py" draft --count 10
    python3 "$MAIL_DESK_SKILL/scripts/mail_desk_batch_cli.py" execute
+   python3 "$MAIL_DESK_SKILL/scripts/mail_desk_batch_cli.py" verify
    python3 "$MAIL_DESK_SKILL/scripts/mail_desk_batch_cli.py" reconcile
    python3 "$MAIL_DESK_SKILL/scripts/mail_desk_batch_cli.py" reconcile --apply --approved-by operator
    python3 "$MAIL_DESK_SKILL/scripts/mail_desk_batch_cli.py" sync-sent --count 150

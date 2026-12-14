@@ -1657,6 +1657,8 @@ def _build_parser() -> EnvelopeArgumentParser:
     parser.add_argument("--max-count", type=int, help="Maximum dossier matches (1-50; default: 50)")
     parser.add_argument("--sync-sent", nargs="?", const=150, type=int, help="Fetch and index N recent Sent Items")
     parser.add_argument("--resolve", "-r", action="store_true", help="Auto-audit and resolve replies-needed cases against Sent Items")
+    parser.add_argument("--verify", action="store_true", help="Consistency check across final index, action log, evidence, and folders")
+    parser.add_argument("--batch-file", default=None, help="With --verify: explicit execute envelope or manifest file to verify")
     parser.add_argument("--reconcile", action="store_true", help="Read-only recovery report for the latest interrupted execute run")
     parser.add_argument(
         "--apply",
@@ -1751,13 +1753,20 @@ def _direct_mode_config(args: argparse.Namespace, data_dir: Path) -> dict[str, A
         raise ArgumentParseError(
             "--workspace-lease-id/--workspace-conversation-id are valid only with --draft or --inspect"
         )
+    non_pacing_direct_mode = any(
+        (
+            args.reconcile,
+            getattr(args, "verify", False),
+            args.dossier is not None,
+            args.sync_sent is not None,
+            args.resolve,
+        )
+    )
     if transport_start_budget is not None and transport_start_budget < 1:
         raise ArgumentParseError("--transport-start-budget must be a positive integer")
-    if transport_start_budget is not None and not (
-        args.draft is not None or args.inspect is not None or args.pipeline is not None
-    ):
+    if transport_start_budget is not None and non_pacing_direct_mode:
         raise ArgumentParseError(
-            "--transport-start-budget is valid only with --inspect, --draft, or --pipeline"
+            "--transport-start-budget is valid only with --inspect, --draft, --pipeline, or manifest execute"
         )
     if transport_pacing_ms is not None and (
         transport_pacing_ms < 0 or transport_pacing_ms > MAX_TRANSPORT_PACING_MS
@@ -1784,12 +1793,10 @@ def _direct_mode_config(args: argparse.Namespace, data_dir: Path) -> dict[str, A
                 "--transport-transient-backoff-s must be a positive finite number"
             )
         transport_transient_backoff_s = numeric_backoff
-    if (transport_pacing_ms is not None or transport_transient_backoff_s is not None) and not (
-        args.draft is not None or args.inspect is not None or args.pipeline is not None
-    ):
+    if (transport_pacing_ms is not None or transport_transient_backoff_s is not None) and non_pacing_direct_mode:
         raise ArgumentParseError(
             "--transport-pacing-ms/--transport-transient-backoff-s are valid only with "
-            "--inspect, --draft, or --pipeline"
+            "--inspect, --draft, --pipeline, or manifest execute"
         )
     if (args.expected_count is not None or args.allow_fewer) and args.draft is None:
         raise ArgumentParseError("--expected-count/--allow-fewer require --draft")
@@ -1803,6 +1810,32 @@ def _direct_mode_config(args: argparse.Namespace, data_dir: Path) -> dict[str, A
         raise ArgumentParseError("--apply requires --reconcile")
     if approved_by is not None and not apply_repairs:
         raise ArgumentParseError("--approved-by requires --apply")
+    if getattr(args, "batch_file", None) is not None and not getattr(args, "verify", False):
+        raise ArgumentParseError("--batch-file requires --verify")
+    if getattr(args, "verify", False):
+        if any((args.pipeline is not None, args.draft is not None, args.inspect is not None, args.dossier is not None, args.sync_sent is not None, args.resolve, args.reconcile)):
+            raise ArgumentParseError("--verify cannot be combined with another direct mode")
+        verify_cfg: dict[str, Any] = {"mode": "verify", "check_folders": True, "require_targets": True}
+        batch_file = getattr(args, "batch_file", None)
+        if batch_file is not None:
+            verify_cfg["batch_file"] = str(Path(batch_file).expanduser())
+        else:
+            workspace_root = data_dir.parent.parent
+            run_dir = workspace_root / "tmp" / "mail-batch"
+            discovered: Path | None = None
+            if run_dir.is_dir():
+                envelopes = sorted(run_dir.glob("execute-*-envelope.json"), key=lambda p: p.name, reverse=True)
+                if envelopes:
+                    discovered = envelopes[0]
+            if discovered is None and (data_dir / "archive").is_dir():
+                archived = sorted((data_dir / "archive").rglob("batch-manifest-*.json"), key=lambda p: p.name, reverse=True)
+                if archived:
+                    discovered = archived[0]
+            if discovered is None and (data_dir / "batch-manifest.json").is_file():
+                discovered = data_dir / "batch-manifest.json"
+            if discovered is not None:
+                verify_cfg["batch_file"] = str(discovered)
+        return verify_cfg
     if args.reconcile and any((args.pipeline is not None, args.draft is not None, args.inspect is not None, args.dossier is not None, args.sync_sent is not None, args.resolve)):
         raise ArgumentParseError("--reconcile cannot be combined with another direct mode")
     if args.dossier is not None:
@@ -2040,12 +2073,32 @@ def main() -> int:
 
         index_path = resolve_final_index_path(args.index, data_dir=data_dir)
         account = args.account or config.get("account")
-        result, operation = _dispatch(
-            config,
-            account=account,
-            data_dir=data_dir,
-            index_path=index_path,
-        )
+        transport_overrides = {
+            key: value
+            for key, value in (
+                ("transport_start_budget", getattr(args, "transport_start_budget", None)),
+                ("transport_pacing_ms", getattr(args, "transport_pacing_ms", None)),
+                ("transport_transient_backoff_s", getattr(args, "transport_transient_backoff_s", None)),
+            )
+            if value is not None
+        }
+        if transport_overrides and str(config.get("mode", "execute")).lower() == "execute":
+            with _transport_session(transport_overrides) as transport_stats:
+                result, operation = _dispatch(
+                    config,
+                    account=account,
+                    data_dir=data_dir,
+                    index_path=index_path,
+                )
+                if isinstance(result, dict):
+                    result["transport_stats"] = transport_stats.snapshot()
+        else:
+            result, operation = _dispatch(
+                config,
+                account=account,
+                data_dir=data_dir,
+                index_path=index_path,
+            )
         if not isinstance(result, dict):
             raise TypeError("mode handler returned a non-object result")
 

@@ -59,6 +59,7 @@ __all__ = [
     "materialize_topic_details",
     "match_thread_topic_inheritance",
     "resolve_full_read_topic_evidence",
+    "refresh_topic_evidence_from_decision",
     "_topic_parent_subject_signal",
     "_subject_signal_matches",
     "_select_topic_subtopic",
@@ -1113,3 +1114,94 @@ def resolve_full_read_topic_evidence(
     return _build_topic_evidence(
         matched_topic, matched_subtopic, decision, workspace_root=workspace_root, **common
     )
+
+
+def refresh_topic_evidence_from_decision(
+    evidence_spec: Mapping[str, Any],
+    decision: Mapping[str, Any] | None,
+    *,
+    topics: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Derive topic ``Kontext: [...]`` strictly from the final signed ``decision``."""
+    updated = dict(evidence_spec)
+    if not isinstance(decision, Mapping) or decision.get("kind") != "topic":
+        return updated
+    entry = updated.get("entry")
+    if not isinstance(entry, str) or not entry.strip():
+        return updated
+
+    topic_id = str(decision.get("id") or "").strip()
+    subtopic_id = str(decision.get("subtopic") or "").strip()
+    event_id = str(decision.get("event") or "").strip()
+    operation_id = str(decision.get("operation") or "").strip()
+
+    matched_topic: dict[str, Any] = {"id": topic_id}
+    matched_subtopic: dict[str, Any] = {"id": subtopic_id} if subtopic_id else {}
+    matched_event: dict[str, Any] | None = {"id": event_id} if event_id else None
+    matched_operation: dict[str, Any] | None = {"id": operation_id} if operation_id else None
+
+    if topics:
+        found_topic = next(
+            (
+                topic for topic in topics
+                if isinstance(topic, dict) and str(topic.get("id", "")).casefold() == topic_id.casefold()
+            ),
+            None,
+        )
+        if found_topic is not None:
+            matched_topic = found_topic
+            subtopics = found_topic.get("subtopics") if isinstance(found_topic.get("subtopics"), list) else []
+            found_subtopic = next(
+                (
+                    sub for sub in subtopics
+                    if isinstance(sub, dict) and str(sub.get("id", "")).casefold() == subtopic_id.casefold()
+                ),
+                None,
+            )
+            if found_subtopic is not None:
+                matched_subtopic = found_subtopic
+                if event_id and isinstance(found_subtopic.get("events"), list):
+                    found_event = next(
+                        (
+                            ev for ev in found_subtopic["events"]
+                            if isinstance(ev, dict) and str(ev.get("id", "")).casefold() == event_id.casefold()
+                        ),
+                        None,
+                    )
+                    if found_event is not None:
+                        matched_event = found_event
+                if operation_id and isinstance(found_subtopic.get("operations"), list):
+                    found_op = next(
+                        (
+                            op for op in found_subtopic["operations"]
+                            if isinstance(op, dict) and str(op.get("id", "")).casefold() == operation_id.casefold()
+                        ),
+                        None,
+                    )
+                    if found_op is not None:
+                        matched_operation = found_op
+
+    if matched_event is not None:
+        if str(matched_event.get("title", "")).strip():
+            context = _event_context_label(matched_topic, matched_subtopic, matched_event)
+        else:
+            base = _topic_context_label(matched_topic, matched_subtopic)
+            context = f"{base} / {event_id}".strip(" / ")
+    elif matched_operation is not None:
+        context = _operation_context_label(matched_topic, matched_subtopic, matched_operation)
+    else:
+        context = _topic_context_label(matched_topic, matched_subtopic)
+    if not context:
+        context = "Thema"
+    kontext_line = f"  - Kontext: [{context}]"
+    lines = entry.splitlines()
+    replaced = False
+    for index, line in enumerate(lines):
+        if line.lstrip().startswith("- Kontext:"):
+            lines[index] = kontext_line
+            replaced = True
+            break
+    if not replaced:
+        lines.append(kontext_line)
+    updated["entry"] = "\n".join(lines)
+    return updated

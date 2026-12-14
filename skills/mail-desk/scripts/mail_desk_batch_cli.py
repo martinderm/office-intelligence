@@ -19,7 +19,13 @@ from pathlib import Path
 
 from core.envelope import build_error, build_success, emit_json
 from core.batch_contract import validate_execute_contract
-from core.readiness import bind_workspace_account, workspace_root_from_data_dir
+from core.common import get_iso_week_folder, replace_with_retry
+from core.readiness import (
+    BACKEND_CONFIG_RELATIVE_PATH,
+    bind_workspace_account,
+    load_workspace_backend_config,
+    workspace_root_from_data_dir,
+)
 from core.quarantine.attachment_fetch import verify_workspace_lock
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -160,8 +166,15 @@ def _build_args(args: argparse.Namespace, workspace: Path) -> list[str]:
             runner, "--draft", str(args.count), "--order", order,
             "--folder", "INBOX", "--skip-known", "--data-dir", data_dir,
         ]
+        if getattr(args, "allow_fewer", False):
+            argv.append("--allow-fewer")
     elif args.mode == "execute":
         argv = [runner, "--data-dir", data_dir, "--keep-input"]
+    elif args.mode == "verify":
+        argv = [runner, "--data-dir", data_dir, "--verify"]
+        batch_file = getattr(args, "batch_file", None)
+        if batch_file is not None:
+            argv += ["--batch-file", _absolute(batch_file, workspace)]
     elif args.mode == "reconcile":
         argv = [runner, "--data-dir", data_dir, "--reconcile"]
         if getattr(args, "apply", False):
@@ -181,6 +194,15 @@ def _build_args(args: argparse.Namespace, workspace: Path) -> list[str]:
     account = _resolve_account(args)
     if account is not None:
         argv += ["--account", account]
+    if args.mode in ("draft", "execute"):
+        for flag, attr in (
+            ("--transport-pacing-ms", "transport_pacing_ms"),
+            ("--transport-transient-backoff-s", "transport_transient_backoff_s"),
+            ("--transport-start-budget", "transport_start_budget"),
+        ):
+            value = getattr(args, attr, None)
+            if value is not None:
+                argv += [flag, str(value)]
     # The runner accepts delegation flags only for draft/inspect. Other modes
     # still need ownership for wrapper persistence, checked separately in main.
     if args.mode == "draft":
@@ -292,9 +314,13 @@ def _summary(args: argparse.Namespace, envelope_path: Path, progress_path: Path,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("mode", choices=("draft", "execute", "reconcile", "sync-sent"))
+    parser.add_argument("mode", choices=("draft", "execute", "reconcile", "sync-sent", "verify"))
     parser.add_argument("--count", "-c", type=_positive_int, default=None, help="draft candidates (default 10) or recent Sent Items (default 150)")
     parser.add_argument("--order", choices=("oldest", "newest"), default="oldest", help="draft scan order (default: oldest)")
+    parser.add_argument("--allow-fewer", action="store_true", help="with draft: permit fewer reviewed candidates than --count")
+    parser.add_argument("--transport-pacing-ms", type=int, default=None, help="minimum gap in ms between real reading Himalaya starts")
+    parser.add_argument("--transport-transient-backoff-s", type=float, default=None, help="first transient Himalaya retry backoff in seconds")
+    parser.add_argument("--transport-start-budget", type=_positive_int, default=None, help="explicit Himalaya process-start budget per run")
     parser.add_argument(
         "--since", type=_iso_date, default=None,
         help="verified conservative start (YYYY-MM-DD) for sync-sent recovery; requires --account",
@@ -306,11 +332,21 @@ def main() -> int:
     parser.add_argument("--workspace-conversation-id", default=None, help="owned workspace conversation; delegated to the runner for draft")
     parser.add_argument("--apply", action="store_true", help="with reconcile: apply verified local repairs (explicit CLI approval; never mutates the mailbox)")
     parser.add_argument("--approved-by", default=None, help="reviewer identity recorded in the --apply recovery receipt")
+    parser.add_argument("--batch-file", default=None, help="with verify: explicit execute envelope or manifest file to verify")
     parser.add_argument("--timeout", type=int, default=900, help="runner timeout in seconds")
     parser.add_argument("--keep", type=_positive_int, default=10, help="retain the newest N envelope/progress pairs in tmp/mail-batch (default 10); the active run's pair is always retained")
     args = parser.parse_args()
     if args.apply and args.mode != "reconcile":
         parser.error("--apply requires the reconcile mode")
+    if args.allow_fewer and args.mode != "draft":
+        parser.error("--allow-fewer requires the draft mode")
+    if args.batch_file is not None and args.mode != "verify":
+        parser.error("--batch-file requires the verify mode")
+    if args.mode not in ("draft", "execute") and any(
+        getattr(args, flag, None) is not None
+        for flag in ("transport_pacing_ms", "transport_transient_backoff_s", "transport_start_budget")
+    ):
+        parser.error("--transport-pacing-ms/--transport-transient-backoff-s/--transport-start-budget require the draft or execute mode")
     if args.approved_by is not None and not args.apply:
         parser.error("--approved-by requires --apply")
     if args.since is not None and args.mode != "sync-sent":
@@ -332,6 +368,14 @@ def main() -> int:
     # All downstream paths use the canonical bound directory, exactly as the
     # runner infers its workspace root from ``data_dir``.
     args.data_dir = str(data_dir)
+    if args.mode in ("draft", "execute") and (workspace / BACKEND_CONFIG_RELATIVE_PATH).is_file():
+        try:
+            backend_cfg = load_workspace_backend_config(data_dir)
+        except ValueError:
+            backend_cfg = {}
+        for key in ("transport_pacing_ms", "transport_transient_backoff_s", "transport_start_budget"):
+            if getattr(args, key, None) is None and key in backend_cfg:
+                setattr(args, key, backend_cfg[key])
     try:
         run_dir = _resolve_run_dir(workspace)
     except (OSError, ValueError) as exc:
@@ -440,6 +484,28 @@ def main() -> int:
         # Pruning is hygiene only; never mask the runner's outcome.
         summary["prune_error"] = str(exc)
     ok = proc.returncode == 0 and summary.get("success") is True
+    if ok and args.mode == "execute":
+        manifest_path = data_dir / "batch-manifest.json"
+        if manifest_path.is_file():
+            try:
+                runner_envelope = json.loads(envelope_path.read_text(encoding="utf-8"))
+                runner_data = runner_envelope.get("data") if isinstance(runner_envelope, dict) else None
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                runner_data = None
+            if (
+                isinstance(runner_data, dict)
+                and runner_data.get("mode") == "execute"
+                and runner_data.get("status") == "completed"
+                and runner_data.get("all_succeeded") is True
+            ):
+                archive_dir = data_dir / "archive" / get_iso_week_folder()
+                try:
+                    archive_dir.mkdir(parents=True, exist_ok=True)
+                    archived_manifest = archive_dir / f"batch-manifest-{stamp}.json"
+                    replace_with_retry(manifest_path, archived_manifest)
+                    summary["archived_manifest"] = str(archived_manifest)
+                except OSError as exc:
+                    summary["archive_error"] = str(exc)
     if ok:
         emit_json(build_success("batch_cli", "Runner finished.", summary, state="Completed"))
     else:

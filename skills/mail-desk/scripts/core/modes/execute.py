@@ -8,9 +8,16 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from ..action_log import append_action_log_entry, append_replies_needed_entry
+from ..action_log import (
+    append_action_log_entry,
+    append_pending_review_entry,
+    append_replies_needed_entry,
+)
 from ..batch_contract import validate_execute_contract
+from ..classifier import load_catalogs
 from ..common import normalize_message_id, resolve_data_dir, resolve_final_index_path, utc_now_iso
+from ..matching.project_matching import refresh_project_evidence_from_decision
+from ..matching.topic_matching import refresh_topic_evidence_from_decision
 from ..drafts import list_folders as list_mailbox_folders
 from ..drafts import resolve_trash_folder
 from ..evidence import flush_batch_evidence
@@ -234,6 +241,42 @@ def _reply_log_contains(data_dir: Path, message_id: str) -> bool:
     return False
 
 
+def _pending_review_contains(data_dir: Path, message_id: str) -> bool:
+    """Keep pending-review append-only state idempotent across interrupted runs."""
+    path = data_dir / "pending-review.jsonl"
+    if not path.exists():
+        return False
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except Exception:
+                continue
+            if normalize_message_id(str(row.get("message_id", ""))) == message_id:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _refresh_evidence_from_signed_item(
+    evidence_spec: Mapping[str, Any],
+    decision: Mapping[str, Any] | None,
+    *,
+    projects: list[dict[str, Any]] | None,
+    topics: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    """Ensure auto-stub ``Kontext: [...]`` reflects the final signed manifest decision."""
+    if not isinstance(decision, Mapping):
+        return dict(evidence_spec)
+    kind = decision.get("kind")
+    if kind == "topic":
+        return refresh_topic_evidence_from_decision(evidence_spec, decision, topics=topics)
+    if kind == "project":
+        return refresh_project_evidence_from_decision(evidence_spec, decision, projects=projects)
+    return dict(evidence_spec)
+
+
 def _checkpoint(
     dependencies: Mapping[str, Callable[..., Any]] | None,
     phase: str,
@@ -277,6 +320,7 @@ def _execute_with_journal(
     normalize_id = _dependency(dependencies, "normalize_message_id", normalize_message_id)
     append_action = _dependency(dependencies, "append_action_log_entry", append_action_log_entry)
     append_reply = _dependency(dependencies, "append_replies_needed_entry", append_replies_needed_entry)
+    append_pending_review = _dependency(dependencies, "append_pending_review_entry", append_pending_review_entry)
     flush_evidence = _dependency(dependencies, "flush_batch_evidence", flush_batch_evidence)
     now = _dependency(dependencies, "utc_now_iso", utc_now_iso)
     auto_resolve = _dependency(dependencies, "auto_resolve_replies_from_sent", auto_resolve_replies_from_sent)
@@ -286,6 +330,10 @@ def _execute_with_journal(
     dd = data_dir or resolve_data()
     idx_p = index_path or resolve_index(data_dir=dd)
     workspace_root = dd.parent.parent
+    try:
+        catalog_projects, catalog_topics = load_catalogs(workspace_root=workspace_root)
+    except Exception:
+        catalog_projects, catalog_topics = None, None
     run_id = stable_batch_id(items, config.get("recovery_run_id"))
     journal = BatchRecoveryJournal(dd, run_id)
     removed_temp_files = cleanup_recovery_temp_files(dd)
@@ -513,12 +561,31 @@ def _execute_with_journal(
                         "in_reply_to": item_irt,
                         "references": item_refs,
                     })
+                if (action_type == "keep_in_folder" or item.get("decision", {}).get("review_required") is True) and not _pending_review_contains(dd, message_id):
+                    append_pending_review(dd, {
+                        "timestamp": now(),
+                        "envelope_id": str(final_env or env_id),
+                        "message_id": message_id,
+                        "subject": str(item.get("subject", "")),
+                        "from": str(item.get("from", "")),
+                        "folder": final_folder,
+                        "review_status": "pending",
+                        "reason": str(item.get("notes", "")),
+                        "decision": item.get("decision", {}),
+                        "date": str(item.get("date") or item.get("at") or ""),
+                    })
                 _checkpoint(dependencies, "after_reply", item)
                 journal.transition(record, "logged", final_envelope_id=str(final_env or env_id), final_folder=final_folder)
                 _checkpoint(dependencies, "after_log", item)
             if record.get("evidence"):
                 if not has_completed_step(record, "evidenced"):
-                    evidence_result = flush_evidence([{"message_id": message_id, "evidence": record["evidence"]}], workspace_root=workspace_root)
+                    refreshed_evidence = _refresh_evidence_from_signed_item(
+                        record["evidence"],
+                        item.get("decision"),
+                        projects=catalog_projects,
+                        topics=catalog_topics,
+                    )
+                    evidence_result = flush_evidence([{"message_id": message_id, "evidence": refreshed_evidence}], workspace_root=workspace_root)
                     if not evidence_result or not all(evidence_result.values()):
                         raise RuntimeError("Evidence write failed after verified routing.")
                     journal.transition(record, "evidenced", final_envelope_id=str(final_env or env_id), final_folder=final_folder)
