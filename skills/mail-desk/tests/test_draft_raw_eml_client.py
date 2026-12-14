@@ -24,6 +24,7 @@ sys.path.insert(0, str(MAIL_DESK_ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import mail_desk_himalaya_client as client  # noqa: E402
+from core import draft_raw_eml as dre  # noqa: E402
 from raw_eml_fixtures import make_eml  # noqa: E402
 from test_draft_attachments_client import ClientHarness  # noqa: E402
 from test_draft_attachments_save import BINARY  # noqa: E402
@@ -51,7 +52,10 @@ class CliTests(RawClientHarness):
         self.assertEqual(1, result["attachment_count"])
         self.assertEqual("raw1@example.org", result["message_id"])
         self.assertEqual(1, len(self.box.save_calls))
-        self.assertEqual(self.eml + b"\r\n", self.box.saved_payloads[0])
+        self.assertEqual(
+            dre.encode_headers_for_append(self.eml.decode("utf-8")).encode("utf-8") + b"\r\n",
+            self.box.saved_payloads[0],
+        )
 
     def test_the_target_folder_and_explicit_lease_flags_are_wired(self) -> None:  # C1
         with patch.dict(os.environ):
