@@ -42,7 +42,7 @@ Die Bearbeitung von E-Mails und die Erfassung von Aufgaben sind strikt getrennt:
    - `task-desk` prüft auf Duplikate, priorisiert nach Dringlichkeit/Impact und bereitet die Synchronisation mit dem Task-Tracker (z. B. Todoist) vor.
    - `mail-desk` selbst legt **keine** Todos im Aufgaben-Tracker an.
 
-**Zweiter Batch-Eingang (Issue #16, doc-only):** Neben dem bestehenden
+**Zweiter Batch-Eingang (Issue #16; Runtime Issue #191):** Neben dem bestehenden
 `dossier_handoff` (unverändert; EVID-Anker `mail_message_id`, `action_candidates`,
 `state: review_and_dedupe_required`) konsumiert `task-desk` den
 `mail-desk`-`synthesis_handoff` **nur** über das quellengebundene Release-Gate:
@@ -60,8 +60,28 @@ Wiedererkennung erfolgt ausschließlich über `action_ref` mit exakt passender
 `source`. Reply-Kandidaten stammen aus `data/mail-desk/replies-needed.jsonl` und sind
 nur bei `reply_status: "needed"` mit passender normalisierter Quelle im freigegebenen
 `synthesis_handoff` zulässig (nur dieser zweite Eingang; `dossier_handoff` bleibt ein
-separater Vertrag). Register-Zielverträge:
+separater Vertrag). Register-Verträge:
 [`../../skills/task-desk/references/task-schemas.md`](../../skills/task-desk/references/task-schemas.md).
+
+**Task-Desk-Runtime (Issue #191, implementiert):** Drei stdlib-only CLIs mit
+kanonischem JSON-Envelope und atomaren Writes je Datei:
+`task_preflight.py` sammelt read-only offene Todoist-Tasks (Cache hat Vorrang vor
+Live-Adapter), Register-Vorgänger (v1 als `legacy_read_only`/`read_only`),
+Dossier-/Synthesis-Kandidaten (Release-Gate) und Meeting-Metadaten (keine
+Summary-Inhalte, keine Secrets) und benötigt keinen Lock. `task_dispatch.py`
+validiert Decision-Record und Register, prüft die Consumer-`workspace-lock`-Lease
+(`allow_legacy=False`, Guard in place), persistiert `awaiting_dispatch`, ruft
+`create_task.py` mit exakter 5-Zeilen-Attribution und `p1→4`…`p4→1`-Mapping über
+einen begrenzten Timeout auf, schreibt bei bestätigtem Erfolg zuerst
+`created-tasks.json` (`status: open`), dann `dispatched`, optional `resolved`
+(`--resolve`); Timeout/Fehler/fehlende Task-ID/Index-Write-Fehler ⇒
+`dispatch_unknown` ohne Retry. `task_reconcile.py` schließt fehlende Task-IDs,
+meldet v1/missing ohne Mutation, unterstützt `--dry-run` ohne Write/Lock und
+berichtet `projects.json`-Drift (nie automatisch geschrieben; fehlende
+Sections/Projekte explizit `unavailable`). Ein fehlendes plus vorhandenes Register
+wird nie gebootstrappt; `--bootstrap-empty-registers` schreibt nur beide fehlend.
+`todoist-api`-Folgearbeiten (u. a. `due_string`-API-v1-Fix, `update`/`close`,
+`--all`/`--compact`, Section-Listings) liegen außerhalb dieses PRs.
 
 **Post-Batch-Synthese mit Kontext-Konsultation (Issue #64):** Nach dem freigegebenen
 `synthesis_handoff` (`status: "pending"`, quellengebundener `completion_report`)

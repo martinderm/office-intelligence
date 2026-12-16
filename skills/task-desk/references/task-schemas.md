@@ -1,11 +1,13 @@
-# Task-Desk Persisted Contracts (Zielverträge)
+# Task-Desk Persisted Contracts (implementierte Runtime)
 
 > **Skill:** `office-intelligence/task-desk`
-> **Status:** Dokumentations-/Vertragspaket. Dieses Dokument legt **Fach- und
-> Zielverträge** für die persistierten Task-Desk-Register fest. Es **implementiert
-> nichts**: kein Dedupe, keine Lock-, Validierungs- oder SaaS-Durchsetzung, keine
-> neue Control Plane und keine Kernelbindung. Ein ausführbarer Validator/Runner
-> ist **nicht** Teil dieses Pakets.
+> **Status:** Implementierte stdlib-only Python-Runtime in
+> `skills/task-desk/scripts/` (`task_desk_core.py`, `task_preflight.py`,
+> `task_dispatch.py`, `task_reconcile.py`; hermetische Tests unter
+> `skills/task-desk/tests/`). Dieses Dokument beschreibt die tatsächlich
+> validierten und geschriebenen Verträge. Es entsteht **keine** neue Control Plane
+> oder Kernelbindung; High-Risk-/Schema-/Dedupe-/Lock-Regeln bleiben **High Risk**
+> mit **Human-Merge-Gate**.
 
 ---
 
@@ -22,11 +24,10 @@
   Kandidaten.
 - **`evidence_ref`:** persistierter Beleg `{file, anchor}` auf ein **vorhandenes**
   reviewed Artefakt (Details §3).
-- **Zielvertrag vs. Ist-Zustand:** Der hier beschriebene Vertrag ist ein **neuer**
-  Zielvertrag. Er ist zum Zeitpunkt dieses Pakets **nicht** laufzeitunterstützt und
-  **nicht** mit dem beobachteten Legacy-Bestand (Version 1) kompatibel (§6).
-  Aktivierung und Bestandstransfer sind **separat autorisiert**; dieses Paket führt
-  **keine** Migration, Normalisierung oder Umbenennung durch.
+- **Runtime vs. Legacy:** Die v2-Register sind implementierte Runtime und **nicht**
+  mit dem beobachteten Legacy-Bestand (Version 1) kompatibel (§6). v1 bleibt
+  read-only; Aktivierung von v2 und Bestandstransfer sind **separat autorisiert**;
+  die Runtime führt **keine** Migration, Normalisierung oder Umbenennung durch.
 - **Keine Durchsetzungsbehauptung:** Die Register erlauben Wiedererkennung nur über
   den hier definierten Schlüssel. Es wird **keine** Exactly-once-Semantik und
   **keine** erzwungene Konsistenz gegen SaaS oder parallele Writer behauptet;
@@ -368,12 +369,16 @@ Ergänzend:
 
 ---
 
-## 5. `created-tasks.json` (Zielvertrag Version 2)
+## 5. `created-tasks.json` (Version 2, additive Lifecycle-Bridge)
 
 Register der nach **bestätigtem Adaptererfolg** angelegten Tasks. Übernimmt
 **dieselbe** `action_id`/`source`/`action_ref` wie der Queue-Eintrag und ergänzt die
-externe Adapter-/Task-ID-Referenz. Es hält **nur den letzten bestätigten
-Erstellungs-Snapshot**, **keinen** Livezustand (kein Todoist-Status-Spiegel).
+externe Adapter-/Task-ID-Referenz. Es hält **keinen** Todoist-Livezustand; die
+additiven Lifecycle-Felder `status`/`closed_at` werden ausschließlich durch
+`task_reconcile.py` gepflegt (Bestätigung, dass die externe Task-ID nicht mehr in
+den aktiven Todoist-Tasks erscheint; completed vs. deleted wird nicht
+unterschieden). Einträge werden nie gelöscht und Identität/Attribution nie
+verändert.
 
 ```
 {
@@ -395,8 +400,21 @@ Root-/Wertregeln wie §4.1. **Pflichtfelder:**
 | `evidence_ref` | Objekt `{file, anchor}` | Identischer Wert wie im Queue-Eintrag (§3). |
 | `external_ref` | Objekt `{adapter, task_id, project_id?, section_id?}` | Externe Adapter-/Task-ID nach bestätigtem Erfolg; `adapter`/`task_id` nichtleer. |
 
-**Optional:** `updated_at` (UTC RFC3339 mit `Z`), `context` (§4.1). **Kein**
-`status`/`closed_at`: Das Register behauptet **keinen** Livezustand.
+**Optional (additiv):**
+
+- `updated_at` (UTC RFC3339 mit `Z`).
+- `context` (§4.1).
+- `status` (`"open"` | `"closed"`): fehlt `status`, gilt der Eintrag als offen.
+  `task_dispatch.py` schreibt neue Einträge mit `status: "open"`.
+  `task_reconcile.py` setzt `status: "closed"` + `closed_at` für effektiv offene
+  Einträge, deren `external_ref.task_id` in den aktiven Todoist-Tasks fehlt;
+  bereits geschlossene Einträge bleiben byte-/feldgleich unverändert.
+- `closed_at` (UTC RFC3339 mit `Z`): nur erlaubt und verlangt, wenn
+  `status == "closed"`; bei `open` oder fehlendem `status` verboten.
+
+Unknown keys bleiben fail-closed; ältere v2-Leser ohne diese optionalen Felder
+bleiben kompatibel (additive Erweiterung), die Runtime validiert beide Varianten
+streng.
 
 - **Eindeutigkeit:** `action_id` eindeutig; keine zwei Einträge mit demselben
   `action_ref`. Ein `created`-Eintrag entspricht **1:1** einem `dispatched`- Queue-
@@ -474,6 +492,14 @@ Blöcke tragen **dieselbe** `action_id`/`source`.
 
 ## 6. Lesedisposition `version: 1` (Legacy, read-only)
 
+Die Runtime (`task_preflight.py`, `task_reconcile.py`) meldet v1 als
+`legacy_read_only`/`review_required` und schreibt **keine** Bytes um;
+`task_dispatch.py` verweigert jede Mutation an einem v1-Register fail-closed und
+verlangt einen separat autorisierten Transfer. Preflight stellt v1-Vorgänger als
+`predecessors.legacy_read_only` mit `read_only: true` bereit; Reconcile meldet den
+Status ohne Byte-Rewrite. Es gibt **keinen** `fingerprint`→`action_id`-Alias und
+keine automatische Dedupe-/Neu-Anlage-/Dispatch-Entscheidung auf Basis von v1.
+
 Der beobachtete Bestand (nur **Shapes**, keine personenbezogenen Werte) lautet:
 
 **`created-tasks.json`:** Root `{version: 1, updated_at: <string>, entries: <array>}`.
@@ -508,18 +534,21 @@ Disposition:
 - **Versionslesarten (nicht verwechseln):**
   - `version: 1` ⇒ **Legacy read-only** (`legacy_read_only`/`review_required`, §6) —
     **nicht** als „unknown" behandeln.
-  - `version: 2` ⇒ dieser Zielvertrag.
-  - jede andere/missing Version ⇒ **unknown** ⇒ **STOP** → Review (**nicht** als leer
-    behandeln).
+  - `version: 2` ⇒ dieser Runtime-Vertrag (strikte Root-/Entry-Validierung; unknown
+    keys fail-closed).
+  - jede andere/missing Version (auch bool/float/string) ⇒ **unknown** ⇒ **STOP**
+    → Review (**nicht** als leer behandeln).
 - **Missing file (kein blindes Neu bei unbekanntem Bestand):** Das bloße Fehlen
-  beider Dateien **beweist keinen** fehlenden Legacy-/SaaS-Bestand. Eine neue v2-Datei
-  darf nur nach **explizit autorisiertem und dokumentiertem** leerem/neuem
-  Register-Kontext initialisiert werden; andernfalls **unknown inventory** ⇒
-  **STOP** → Review.
-- **Malformed JSON:** **STOP** → Review; keine Reparatur, kein Überschreiben.
+  beider Dateien **beweist keinen** fehlenden Legacy-/SaaS-Bestand. Preflight und
+  Reconcile melden `missing`, ohne Dateien anzulegen. Nur `task_dispatch.py` mit
+  expliziten `--bootstrap-empty-registers` schreibt beide leeren v2-Register, und
+  ausschließlich, wenn **beide** Dateien fehlen; ein fehlendes plus ein vorhandenes
+  Register wird nie gebootstrappt und bleibt fail-closed Review.
+- **Malformed JSON:** **STOP** → Review; keine Reparatur, kein Überschreiben;
+  vorhandene Bytes bleiben erhalten.
 - **v1 + v2 gemischt / Migration:** **nicht** automatisch. v1 bleibt read-only; ein
-  Bestandstransfer nach v2 ist ein **separat autorisierter** Schritt und nicht Teil
-  dieses Pakets.
+  Bestandstransfer nach v2 ist ein **separat autorisierter** Schritt außerhalb der
+  Runtime.
 
 ---
 
@@ -571,8 +600,126 @@ Disposition:
   übernommen. Kein Reacquire, kein Steal, kein Legacy.
 - **Autorisierung ≠ Lock:** Lock-Ownership und fachliche Autorisierung bleiben
   getrennt.
+- **Guard-Root & IDs (Runtime):** Die Runtime lädt
+  `workspace_lock_guard.py` in place (nie kopiert) und löst den Root explizit über
+  `--workspace-lock-root`, dann `WORKSPACE_LOCK_ROOT`, dann
+  `<workspace>/.agents/skills/workspace-lock` (wenn vorhanden) auf; fehlende
+  Installation stoppt fail-closed mit Installationshinweis. Lease-/Conversation-IDs
+  kommen aus expliziten Optionen oder `WORKSPACE_LOCK_LEASE_ID`/
+  `WORKSPACE_LOCK_CONVERSATION_ID`; Capability-Werte werden nie in Registern,
+  Envelopes oder Artefakten persistiert. `task_preflight.py` ist read-only ohne Lock;
+  `task_reconcile.py --dry-run` schreibt nichts und braucht keinen Lock.
 - **Atomare Writes:** Beide JSON-Dateien werden **je Datei** atomar über `tempfile`
-  + `os.replace` geschrieben. Es wird **keine** Multi-File-Transaktion und **keine**
-  SaaS-Atomarität behauptet.
+  + `os.replace` geschrieben (UTF-8, `indent=2`, LF); Parse-/Schemafehler bewahren
+  bestehende Bytes. Es wird **keine** Multi-File-Transaktion und **keine**
+  SaaS-Atomarität behauptet. Nach bestätigter Erstellung setzt
+  `task_dispatch.py` zuerst den `created`-Eintrag und danach `dispatched`
+  (optional `resolved` mit `outcome: created`); `--resolve` schreibt nie direkt von
+  `awaiting_dispatch` nach `resolved`.
 - **Bundle-Grenze:** Dieses Skill-Bundle enthält **keine** Runtime-Dateien; alle
   Register liegen im konsumierenden Workspace.
+
+---
+
+## 10. Decision-Record, Adapter-Schnittstelle und Follow-up
+
+### 10.1 Decision-Record (`task_dispatch.py --record-file`)
+
+Strict JSON-Objekt mit genau diesen erlaubten Keys (unknown keys werden
+abgewiesen):
+
+- **Pflicht:** `title` (nichtleer, getrimmt), `source` (exakt `{type, id}`; `type`
+  ∈ `email|meeting|event|chat`; `email`-ID normalisiert: `.strip()`, wiederholte
+  äußere `<>` entfernt, lowercase; andere Typen nur getrimmt), `evidence_ref`
+  (exakt `{file, anchor}`; sicherer workspace-relativer POSIX-Pfad ohne
+  Absolut-/Drive-/URL-/Backslash-/`.`-/`..`-Segmente mit Endung
+  `.md`/`.json`/`.jsonl`, existierende reguläre Datei innerhalb des Workspace ohne
+  Symlink-/Reparse-Escape; `anchor` nichtleer/getrimmt).
+- **Optional:** `context` exakt `{kind, id}` (`project|topic`); `context_title`
+  (nichtleer; nur für die `Quelle`-Zeile); `project_id`/`section_id` (nichtleer);
+  `priority` ∈ `p1|p2|p3|p4`; `due_date` (`YYYY-MM-DD` oder explizit `null`);
+  `due_string`/`due_lang`/`deadline_date` (nichtleer; `deadline_date` `YYYY-MM-DD`);
+  `labels` (Liste eindeutiger nichtleerer Strings); `action_ref` exakt
+  `{action_id, source}` mit zur Decision passender `source`; `new_action`
+  (Boolean); `reason` (nichtleer).
+- `due_date` und `due_string` sind in einem Decision-Record gegenseitig
+  ausgeschlossen.
+- **Dedupe/`action_ref`/`new_action`:** Ein mitgegebener `action_ref` muss exakt auf
+  einen persistierten Eintrag passen (unbekannt/konfliktär ⇒ fail-closed Review);
+  terminale `dispatched`- oder `resolved(outcome: created)`-Treffer werden
+  idempotent als `already_dispatched` übersprungen (keine Writes/Dispatch); ein
+  `awaiting_dispatch`-Treffer wird zu `dispatch_unknown` (kein blinder Retry), ein
+  `dispatch_unknown`- oder nicht dispatchbarer Status ⇒ Review. Ohne `action_ref`
+  blockiert eine bereits vorhandene `source` als Review, sofern nicht
+  `new_action: true` **und** nichtleeres `reason` eine bewusste zusätzliche Aktion
+  anfordert; diese erhält eine eigene kanonische Lowercase-UUID4 `action_id`
+  (persistiertes `reason`). `action_id` wird nie aus Inhalt/Hash abgeleitet.
+- **Persistenz:** Einzige gespeicherte `routing`-Keys sind `project_id`,
+  `section_id`, `priority` und `due_date` (explizites `due_date: null` bleibt
+  erhalten; bei nur `due_string` entfällt `due_date`). `due_string`, `due_lang`,
+  `deadline_date`, `labels` sowie `project_id`/`section_id` auf Top-Level sind
+  Adapter-only-Payload-Felder und werden **nie** als unbekannte Keys in
+  persistierten v2-Einträgen gespeichert.
+- **Exakte 5-Zeilen-Attribution** im `description`-Argument (siehe §2), `Quelle`
+  ist `evidence_ref.anchor` plus optional `" " + context_title`. Die
+  Single-Line-Attributionsfelder `title`, `context_title`, `evidence_ref.anchor`,
+  `reason` und `source.id` (auch email-normalisiert) lehnen Kontrollzeichen und
+  Zeilenumbrüche ab: C0 (`\x00-\x1f`), DEL (`\x7f`), C1 (`U+0080-\u009f` inkl.
+  NEL `U+0085`) sowie die Unicode-Zeilenseparatoren `U+2028` und `U+2029`;
+  `context.id` wird zur Konsistenz ebenso geprüft. Die Register-`title`-Validierung
+  (Queue und Created) erzwingt dasselbe, und `render_attribution` verifiziert
+  defensiv exakt fünf Zeilen (ansonsten fail-closed `AttributionError`).
+  Attribution und `create_task.py`-Argumente werden **vor** dem Konstruieren und
+  Persistieren des `awaiting_dispatch`-Queue-Eintrags aufgebaut; ein abgelehnter
+  Record lässt die Register byte-identisch (kein Orphan-`awaiting_dispatch`).
+- **Exit/Envelope:** kanonischer JSON-Envelope `{action, success, state, message,
+  data, error}` genau einzeilig via `--json`; Exit `0` Erfolg, `1` benannter
+  Blocker/Business-Fehler, `2` Argumentfehler (auch argparse-Fehler als Envelope;
+  `--timeout-seconds <= 0` ist ein Argumentfehler mit Exit 2).
+
+### 10.2 Todoist-Adapter-Grenze (`todoist-api`, extern und unverändert)
+
+- **Auflösung:** Skriptverzeichnis über `--todoist-scripts-dir`, dann
+  `TODOIST_API_SCRIPTS_DIR`, dann
+  `<workspace>/.agents/skills/todoist-api/scripts`; fehlt es, fail-closed. Alle
+  Aufrufe nutzen einen begrenzten Timeout (`--timeout-seconds`) und einen
+  injizierbaren Runner in `task_desk_core`; Tests nutzen ausschließlich Fake-Skripte
+  oder `--todoist-cache` (nie Live-Todoist oder Credentials). `task-desk` liest nie
+  Secrets.
+- **Interface:** `list_tasks.py --all --compact --json` liefert
+  `data.tasks[]` (`id`, `content`, `project_id`, `section_id`, `parent_id`, `due`,
+  `deadline`, `priority`, `labels`). `create_task.py --content ... --description ...
+  [--project-id] [--section-id] [--priority INT] [--due-string|--due-date]
+  [--due-lang] [--deadline-date] [--labels CSV] --json` liefert bei Erfolg
+  `success: true`, `state: "created"`, `data.task.id`; Fehler enden non-zero mit
+  strukturiertem `error.code`. Task-Desk übergibt alle Adapterwerte in
+  argparse-sicherer `--option=value`-Form (`--content=...`, `--description=...`,
+  `--project-id=...`, `--section-id=...`, `--priority=...`, `--due-string=...`,
+  `--due-date=...`, `--due-lang=...`, `--deadline-date=...`, `--labels=...`,
+  unverändert `--json`), damit Werte mit führendem `-` nicht als Option
+  missdeutet werden. `update_task.py`/`close_task.py` existieren für
+  Lifecycle-Referenzen und werden in Issue #191 von `task-desk` **nicht**
+  aufgerufen. `--todoist-cache FILE` liest einen lokalen JSON-Snapshot
+  `{tasks, projects?, sections?}` (Preflight/Reconcile; Cache hat Vorrang vor einem
+  Live-Adapter, kein Subprozess). `tasks` ist **Pflicht** und muss ein Array von
+  Task-Objekten mit nichtleerer String-`id` sein; `projects`/`sections` sind
+  optional, müssen aber – wenn vorhanden – Arrays sein. Fehlt `tasks` oder ist es
+  kein Array (z. B. `{}` oder projects-only), stoppen Preflight und Reconcile
+  fail-closed (`TodoistCacheError`/`review_required`) vor jeder Planung und jedem
+  Write; vorhandene Register bleiben byte-gleich.
+- **Priority-Bridge:** `p1`→`4`, `p2`→`3`, `p3`→`2`, `p4`→`1` (Todoist 4 = höchste);
+  nie `pN`-Strings an den Adapter.
+- **Reconcile-Write-Grenze:** `task_reconcile.py` schreibt `created-tasks.json` nur,
+  wenn tatsächlich Schließungen anstehen **und** beide Register nachweislich valide
+  v2-Register sind (Queue fehlend oder `legacy_read_only`/v1 verweigert den Write
+  fail-closed; fehlendes/v1 `created-tasks` bleibt read-only/Bericht). `--dry-run`
+  meldet/plant Schließungen nur, ohne Write und ohne Lock.
+- **Dispatch-Ausgang:** Timeout, non-zero Exit, malformed JSON, fehlende
+  Erfolgs-/State-Felder, fehlende Task-ID oder Fehler beim Schreiben des
+  `created`-Index nach bestätigter Erstellung führen zu `dispatch_unknown` (best
+  effort atomar persistiert), **kein Adapter-Retry**, kein zweiter Task, kein
+  falsches `dispatched`/`created`-Signal.
+- **Follow-up außerhalb dieses PRs:** Änderungen am `todoist-api`-Skill selbst
+  (API-v1-`due_string`-Fix, Lifecycle-Nutzung von `update`/`close`, `--all`/`--compact`
+  sowie fehlende Section-Listings/`list_projects.py --all`) sind Follow-up und nicht
+  Teil von Issue #191; Live-Section-Abfragen werden in Reconcile nie geraten.

@@ -130,7 +130,7 @@ Definiert in [`references/batch-runner.md`](../../references/batch-runner.md) un
 2. Bestätigt das physische Vorhandensein der verschobenen Mails am Zielort.
 3. Bleibt der unabhängige Gesamt-Batch-Nachlauf; die execute-seitige Copy-Verifikation (Phase 3, Punkt 5) reduziert den zuvor flakigen Recovery-Fall, ersetzt Phase 4 aber nicht.
 
-### 2.1 Release & Task-Desk-Handoff (Issue #16, doc-only)
+### 2.1 Release & Task-Desk-Handoff (Issue #16; Task-Desk-Runtime implementiert in Issue #191, Mail-Desk-Grenze unverändert)
 
 `execute` ist bewusst **keine** Completion-Grenze: es hält nur einen
 quellengebundenen `synthesis_candidate`, während `data.synthesis_handoff` kanonisch

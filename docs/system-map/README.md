@@ -151,7 +151,7 @@ Vier-Suiten-Abnahme wird im zugehörigen Run referenziert.
 | [`calendar-desk`](../../skills/calendar-desk/SKILL.md) | **Schwergewicht** (L2 System Map) | Metrik-SSOT: L2-Kopfzeile · 254 Tests (6 Testmodule mit 254 Testmethoden) | [`../../skills/calendar-desk/docs/system-map/README.md`](../../skills/calendar-desk/docs/system-map/README.md) | CalDAV-Client, RFC-5545-Codec, Free/Busy-Engine, Slot-Suche, Zwei-Phasen-Write (`plan` -> `apply`), ETag-Preconditions, Journal/Recovery unter `data/calendar-desk/`. |
 | [`project-catalog-entry`](../../skills/project-catalog-entry/SKILL.md) | Kompakt (Paket-Map) | 24 Dateien | [`objects.md#project-catalog-entry`](objects.md#31-projektkatalog-project-catalog-entry) | Validierung und Migration von `memory/references/projects/projects.json` und Workpackages. |
 | [`topic-catalog-entry`](../../skills/topic-catalog-entry/SKILL.md) | Schlank (Paket-Map) | 3 Dateien | [`objects.md#topic-catalog-entry`](objects.md#32-themenkatalog-topic-catalog-entry) | Pflege von `memory/references/topics/topics.json` und Subtopic-Strukturen. |
-| [`task-desk`](../../skills/task-desk/SKILL.md) | Schlank (Paket-Map) | 3 Dateien (`git ls-files --cached --others --exclude-standard`, 2026-10-18) | [`processes.md#task-desk`](processes.md#2-handoff-workflow-mail-desk--task-desk) | Action-Item-Extraktion, Priorisierung und Todoist-Vorbereitung; zweiter Batch-Eingang `synthesis_handoff` mit Release-Gate, persistierte `action_id`/`action_ref` und Register-Zielverträge (Issue #16). |
+| [`task-desk`](../../skills/task-desk/SKILL.md) | Schlank (Paket-Map) | 13 Dateien, 5 Testmodule + 1 Support-Modul / 66 Testmethoden (`git ls-files --cached --others --exclude-standard`, 2026-12-16) | [`processes.md#task-desk`](processes.md#2-handoff-workflow-mail-desk--task-desk) | Action-Item-Extraktion, Priorisierung und Todoist-Vorbereitung; implementierte stdlib-Python-Runtime (`task_preflight.py`, `task_dispatch.py`, `task_reconcile.py`, `task_desk_core.py`) für Preflight, Lock-guarded Dispatch, v2-Register-Lifecycle und Drift-Report; zweiter Batch-Eingang `synthesis_handoff` mit Release-Gate, persistierte `action_id`/`action_ref`, v1-read-only-Bridge (Issue #16; Runtime Issue #191; bleibt Paket-Map ohne eigene L2). |
 | [`meeting-desk`](../../skills/meeting-desk/SKILL.md) | **Kompakt** (L2 System Map) | 21 Dateien (`git ls-files --cached --others --exclude-standard`, 2026-12-16); Metrik-SSOT: L2-Kopfzeile | [`../../skills/meeting-desk/docs/system-map/README.md`](../../skills/meeting-desk/docs/system-map/README.md) | Kanonischer Meeting-Writer (Issue #35): Record-v1-Validierung (`--record` 512 KiB Zeichen je Artefakt / 1 MiB Record; `--local` 4 MiB UTF-8-Bytes je Quelldatei, Issue #49), vertrauenswürdiges Katalog-Routing, Objektregister `{"meetings": [...]}`, Journal/Ownership/Recovery unter `data/meeting-desk/`; Adapter schreiben nur Records, der Clean-Transcript-Builder delegiert seine Publikation, akzeptiert `--date` als Epoch-Ganzzahl oder strikten ISO-Kalendertag (#52 P2) und trennt die Bereinigung als Builder-Lauf von der reinen `--check`-Reproduzierbarkeit (#52 P8); Belege dürfen aus `memory/references/` oder dem reinen Leseort `memory/operations/` stammen (#52 P7). Issue #190: CLI-Subcommands `--publish-summary`/`--retitle` (Plan/Apply/Lease/Envelope, modus-irrelevante Flags Exit 2), `--reviewed` → `curated` + `content-changed`-Dedupe, Builder-`--check` ohne Dateinamen-Stamm-Fallback/begrenzter `--out`-Frontmatter-Read/pures Check ohne `--workspace`/Register-Auflösung nur bei fehlender Pfadoption inkl. Alias→stabile ID sowie read-only `meeting_preflight.py` (strukturierter `evid_context`) und `finalize_meeting.py` (Collect → ein LLM-Pass → Apply/Verify inkl. EVID-Render/Append mit Default-Idempotenz und Journal-Schutz) ([CLI/Vertrag](../../skills/meeting-desk/scripts/README.md), [Datenmodell](../../skills/meeting-desk/references/data-model.md), [L2](../../skills/meeting-desk/docs/system-map/README.md)). |
 | [`event-documentation`](../../skills/event-documentation/SKILL.md) | Kompakt (Paket-Map) | 8 Dateien (Issue #14, 2026-10-18, `git ls-files --cached --others --exclude-standard`) | [`processes.md`](processes.md#3-meeting--event-intake-workflow) | Source-bound ungeprüfte Event-Entwürfe für Projekte und katalogisierte Topic/Subtopic-Events; Writer-Vertrag in `references/event-writer.md`. |
 
@@ -574,11 +574,20 @@ L2-Detail: [`../../skills/mail-desk/docs/system-map/README.md`](../../skills/mai
 
 ---
 
-## 7. Issue #16 — Task-Desk Batch-Handoff & persistierte Kandidatenverträge (doc-only)
+## 7. Issue #16 / Issue #191 — Task-Desk Batch-Handoff, Kandidatenverträge & Python-Automation (implementiert)
 
-**Status:** Dokumentations-/Vertragspaket. Kein ausführbarer Validator/Runner, keine
-Produktionscodeänderung, keine neuen Tests; **High Risk** (normative Schemas, Dedupe,
-Locks) mit **Human-Merge-Gate**.
+**Status:** Die Task-Desk-Verträge aus Issue #16 sind mit **Issue #191** als
+deterministische, stdlib-only Python-Runtime implementiert:
+`skills/task-desk/scripts/task_desk_core.py` plus die drei Entrypoints
+`task_preflight.py` (read-only Kontext), `task_dispatch.py` (Validierung,
+Lock-guarded Persistenz, Adapter-Dispatch) und `task_reconcile.py` (Lifecycle-Close,
+Dry-Run, Drift-Report); 5 Testmodule + 1 Support-Modul / 66 Testmethoden unter
+`skills/task-desk/tests/`. Kanonischer JSON-Envelope
+`{action, success, state, message, data, error}` (einzeilig via `--json`, Exit
+0/1/2, auch argparse-Fehler als Envelope), atomare Writes je Datei
+(`tempfile` + `os.replace`, UTF-8, LF). **High Risk** (normative Schemas, Dedupe,
+Locks) bleibt mit **Human-Merge-Gate**; Task-Desk bleibt bewusst Paket-Map ohne
+eigene L2-Karte.
 
 **Zweiter Batch-Eingang:** Neben dem bestehenden `dossier_handoff` (unverändert)
 konsumiert `task-desk` den `mail-desk`-`synthesis_handoff` nur, wenn der
@@ -607,10 +616,41 @@ Aktivierung von v2 und Bestandstransfer sind **separat autorisiert**. Details in
 Task-Desk-Referenz und in [`objects.md`](objects.md) §3.5, [`processes.md`](processes.md)
 §2 und [`effects.md`](effects.md) §2/§3.
 
+**Runtime-Verträge (Issue #191):** Decision-Records werden strict validiert
+(`title`, `source`, `evidence_ref`; optionale Routing-/Due-/Label-Felder,
+`action_ref`/`new_action`+`reason`, `due_date: null`; unknown keys fail-closed).
+`created-tasks.json` trägt additiv die Lifecycle-Felder `status` (`open`/`closed`)
+und `closed_at` (RFC3339-Z, nur bei `closed`); `task_reconcile.py` markiert
+effektiv offene Einträge als `closed`, deren `external_ref.task_id` nicht mehr in
+den aktiven Todoist-Tasks erscheint, ohne Identität/Attribution zu ändern (completed
+vs. deleted wird nicht behauptet). Preflight ist strikt read-only und benötigt
+keinen Lock; Reconcile schreibt nur bei Änderungen und nie im `--dry-run`.
+Fehlende Register bleiben unknown inventory: nur `task_dispatch.py
+--bootstrap-empty-registers` schreibt beide leeren v2-Register, und nur wenn beide
+fehlen; v1 bleibt read-only ohne Byte-Rewrite/Alias, Dispatch verweigert v1-Mutationen.
+Einzelne Attributionsfelder (`title`, `context_title`, `evidence_ref.anchor`, `reason`,
+`source.id`), `context.id` und Register-`title` lehnen Kontrollzeichen und
+Zeilenumbrüche ab (C0/DEL, C1 `U+0080-U+009F` inkl. NEL, `U+2028`/`U+2029`); die
+Attribution prüft defensiv exakt fünf Zeilen und wird ebenso wie die
+Adapter-Argumente vor dem Persistieren des `awaiting_dispatch`-Eintrags aufgebaut
+(kein Orphan-Eintrag bei Ablehnung). `--todoist-cache` verlangt ein JSON-Objekt mit
+Pflicht-`tasks`-Array (fehlend/malformed ⇒ fail-closed vor Planung/Writes);
+Reconcile-Real-Writes verlangen beide Register als valide v2-Register (fehlende/v1-Queue
+verweigert den Write; `--dry-run` meldet/plant nur). Adapterwerte werden als
+`--option=value` übergeben; `--timeout-seconds <= 0` ist ein Argumentfehler (Exit 2).
+Adapter (`todoist-api`) bleibt extern und unverändert: `list_tasks.py --all
+--compact --json`, `create_task.py` mit `p1→4`…`p4→1`, Timeout; Timeout/non-zero/
+malformed/fehlende Task-ID/post-confirm-Index-Write-Fehler ⇒ `dispatch_unknown`
+ohne Retry. `update`/`close`-Nutzung, API-v1-`due_string`-Fix, `--all`/`--compact`
+und fehlende Section-Listings sind Follow-up außerhalb dieses PRs.
+
 **Lock/Write-Grenze:** Consumer-`workspace-lock`-Lease (`allow_legacy=False`) vor
-jedem lokalen Task-Desk-Write und Dispatch; atomar je JSON-Datei (`tempfile` +
-`os.replace`), **keine** Multi-File-/SaaS-Atomarität (L1 [`effects.md`](effects.md)
-§2/§3). Mail-Desk-Seite:
+jedem lokalen Task-Desk-Write und Dispatch; der shared Guard wird in place geladen
+(nie kopiert), Root-Auflösung `--workspace-lock-root` → `WORKSPACE_LOCK_ROOT` →
+`<workspace>/.agents/skills/workspace-lock`, fehlende Installation fail-closed.
+Atomar je JSON-Datei (`tempfile` + `os.replace`), **keine** Multi-File-/SaaS-
+Atomarität und keine Exactly-once-Semantik (L1 [`effects.md`](effects.md) §2/§3).
+Mail-Desk-Seite:
 [`../../skills/mail-desk/docs/system-map/README.md`](../../skills/mail-desk/docs/system-map/README.md) §34.
 
 ## 8. Issue #12 (partiell, O2) — Folder-scoped Reconcile-Kandidat

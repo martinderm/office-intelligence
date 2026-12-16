@@ -8,6 +8,65 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
 
 ## [Unreleased]
 
+### 2026-12-16 - Task-Desk: Python-Automation & Register-Lifecycle (Issue #191)
+
+#### Added
+
+- **Stdlib-only Task-Desk-Runtime:** `skills/task-desk/scripts/task_desk_core.py`
+  plus die drei CLIs `task_preflight.py` (read-only Kontext, Kandidaten-/
+  Release-Gate, Meeting-Metadaten, Routing-/Registerstatus), `task_dispatch.py`
+  (strikte Decision-/Register-Validierung, v2-Bootstrap nur bei beiden fehlenden
+  Registern, `awaiting_dispatch→dispatched→resolved`, `--resolve`,
+  `--bootstrap-empty-registers`) und `task_reconcile.py` (Lifecycle-Close,
+  `--dry-run`, Drift-Report). Kanonischer JSON-Envelope
+  `{action, success, state, message, data, error}` (einzeilig via `--json`, Exit
+  0/1/2, auch argparse-Fehler als Envelope).
+- **Register-Lifecycle & Adapter-Grenze:** additive v2-Felder `status`
+  (`open|closed`) und `closed_at` in `created-tasks.json`; exakte 5-Zeilen-Factored
+  Attribution; `p1→4`…`p4→1`-Priority-Bridge; Todoist-Adapter (`list_tasks.py
+  --all --compact --json`, `create_task.py` mit bounded Timeout, injizierbarem
+  Runner und `--todoist-cache`-Vorrang); `dispatch_unknown` ohne Retry bei
+  Timeout/Non-zero/Malformed/fehlender Task-ID/Index-Write-Fehler.
+- **Hermetische Tests:** 5 Testmodule + 1 Support-Modul / 66 Testmethoden unter
+  `skills/task-desk/tests/` mit synthetischen Workspaces, Fake-Adaptern und echter
+  shared `workspace_lock_guard`-Integration (Guard in place, nie kopiert).
+
+#### Changed
+
+- **v2/v1-Bridge & Lock-Guard:** v1 bleibt read-only/`legacy_read_only` ohne
+  Alias/Migration/Byte-Rewrite, Dispatch verweigert v1-Mutationen; malformed/
+  unbekannte Versionen fail-closed ohne Byte-Änderung; Guard-Root-Auflösung
+  explizit → `WORKSPACE_LOCK_ROOT` → `<workspace>/.agents/skills/workspace-lock`,
+  fehlende Installation fail-closed. Atomare Writes je Datei (`tempfile` +
+  `os.replace`), keine Multi-File-/SaaS-Atomarität, keine Exactly-once-Behauptung.
+- **Synchronisierte Dokumentation:** `skills/task-desk/SKILL.md`,
+  `references/task-schemas.md` und `references/task-routing.md` von doc-only auf
+  implementierte Runtime aktualisiert; L1-System-Map (`README.md`, `objects.md`,
+  `processes.md`, `effects.md`) mit frischer Metrik (13 Dateien, 5 Testmodule +
+  1 Support-Modul / 66 Testmethoden) sowie die Task-Desk-Aussagen der
+  Mail-Desk-L2 minimal synchronisiert (`synthesis.md`-Bezug und „kein
+  `batch-runner.md`“ erhalten).
+
+#### Fixed
+
+- **Task-Desk-Härtung nach Review:** Kontrollzeichen und Zeilenumbrüche werden in
+  den Single-Line-Attributionsfeldern (`title`, `context_title`, `evidence_ref.anchor`,
+  `reason`, `source.id`) sowie zur Konsistenz in `context.id` und in der
+  Register-`title`-Validierung abgelehnt, einschließlich C1 (`U+0080-U+009F` inkl.
+  NEL `U+0085`) und der Unicode-Zeilenseparatoren `U+2028`/`U+2029`; `render_attribution`
+  prüft defensiv exakt fünf Zeilen. Attribution und `create_task.py`-Argumente
+  werden vor dem Persistieren des `awaiting_dispatch`-Queue-Eintrags aufgebaut, sodass
+  ein abgelehnter Record keine Register-Mutation oder Orphan-Einträge hinterlässt.
+  `--todoist-cache` verlangt
+  für Preflight und Reconcile ein JSON-Objekt mit Pflicht-`tasks`-Array (fehlend/
+  malformed fail-closed vor Planung/Writes); Reconcile-Real-Writes verlangen beide
+  Register als valide v2-Register. `--timeout-seconds <= 0` liefert über alle drei
+  CLIs einen Argumentfehler-Envelope mit Exit 2; `create_task.py` erhält alle Werte
+  in argparse-sicherer `--option=value`-Form (Titel/Werte mit führendem `-`).
+- **Task-Desk-Vertragskonformität:** `todoist-api` bleibt unverändert; dessen
+  API-v1-`due_string`-Fix, Nutzung von `update`/`close`, `--all`/`--compact` und
+  fehlende Section-Listings sind ausdrücklich Follow-up außerhalb dieses PRs.
+
 ### 2026-12-16 - Mail-Desk: v3 UIDPLUS-ID-selektives Draft-Löschen (Issue #184 Option a)
 
 #### Added

@@ -7,11 +7,27 @@ description: Zentraler Workflow-Skill für die Extraktion, Triage, Priorisierung
 
 Zentraler Workflow- und Triage-Skill für alle operativen Aufgaben, Fristen und Folgeaktivitäten im Agenten-Workspace.
 
-> **Vertragsgrenze (doc-only):** Dieses Dokumentationspaket legt **Fach- und
-> Zielverträge** fest. Es **implementiert kein** Dedupe, keine Lock-, Validierungs-
-> oder SaaS-Durchsetzung und erzeugt **keine** neue Control Plane oder Kernelbindung.
-> Bestehende hoch-normative Schemas, Dedupe- und Lock-Regeln sind **High Risk** und
-> brauchen ein **Human-Merge-Gate**.
+> **Runtime-Vertrag:** Die deterministische Python-Automation (stdlib-only,
+> kanonischer JSON-Envelope `{action, success, state, message, data, error}`,
+> Exit 0/1/2) liegt in [`scripts/`](scripts/):
+> - [`scripts/task_preflight.py`](scripts/task_preflight.py) — read-only Kontext:
+>   `--workspace`, optional `--todoist-cache`/`--todoist-scripts-dir`/
+>   `--timeout-seconds`, `--dossier-handoff`, wiederholbar `--mail-envelope`,
+>   `--meeting-summary`, `--meeting-register`, `--json`.
+> - [`scripts/task_dispatch.py`](scripts/task_dispatch.py) — validiert, persistiert
+>   und dispatcht: `--workspace`, `--record-file`, optional
+>   `--todoist-scripts-dir`/`--timeout-seconds`, `--workspace-lock-root`,
+>   `--lease-id`, `--conversation-id`, `--resolve`,
+>   `--bootstrap-empty-registers`, `--json`.
+> - [`scripts/task_reconcile.py`](scripts/task_reconcile.py) — Register-Lifecycle
+>   und Drift-Report: `--workspace`, optional `--todoist-cache`/
+>   `--todoist-scripts-dir`/`--timeout-seconds`, `--dry-run`,
+>   `--workspace-lock-root`, `--lease-id`, `--conversation-id`, `--json`.
+>
+> Die Skripte erzeugen **keine** Control Plane oder Kernelbindung; High-Risk-,
+> Schema-, Dedupe- und Lock-Regeln bleiben **High Risk** mit **Human-Merge-Gate**.
+> Der externe `todoist-api`-Skill bleibt unverändert (Adapter-Grenze in
+> [`references/task-schemas.md`](references/task-schemas.md) §10).
 
 ---
 
@@ -146,7 +162,14 @@ Zielverträge stehen in [`references/task-schemas.md`](references/task-schemas.m
 
 ### 4. Factored Attribution & Dispatch via `todoist-api`
 
-- Erstelle den Task strukturiert über `todoist-api` (`node .agents/skills/todoist-api/scripts/create-task.mjs`).
+- `task_dispatch.py --workspace <ws> --record-file <decision.json> --json` validiert
+  den Decision-Record (strict Keys; Details
+  [`references/task-schemas.md`](references/task-schemas.md) §10), prüft die
+  Workspace-Lock-Lease, persistiert und ruft den Adapter `create_task.py` über einen
+  begrenzten Subprozess mit Timeout auf (`p1`→Todoist `4` … `p4`→`1`; nie `pN`-Strings).
+  Der Adapter wird aus `--todoist-scripts-dir`, `TODOIST_API_SCRIPTS_DIR` oder
+  `<workspace>/.agents/skills/todoist-api/scripts` aufgelöst; Secrets liest
+  `task-desk` nie.
 - **Vor dem Dispatch** den **Pending-Intent** persistieren (`status: "awaiting_dispatch"`).
 - **Verbindlicher Herkunftsnachweis im `description`-Feld** (eine einheitliche
   5-Zeilen-Form; Details: [`references/task-routing.md`](references/task-routing.md)):
@@ -227,28 +250,51 @@ schreibt je Eintrag: `timestamp`, `envelope_id`, `message_id`, `subject`, `from`
   bleiben getrennt.
 - Beide JSON-Dateien werden **je Datei** atomar über `tempfile` + `os.replace`
   geschrieben. Es wird **keine** Multi-File- oder SaaS-Atomarität behauptet.
+- Guard-Root-Auflösung: explizites `--workspace-lock-root`, dann
+  `WORKSPACE_LOCK_ROOT`, dann `<workspace>/.agents/skills/workspace-lock`, wenn es
+  existiert; fehlt die Installation, stoppt der Lauf fail-closed mit
+  Installationshinweis. Lease-/Conversation-IDs kommen aus expliziten Optionen oder
+  `WORKSPACE_LOCK_LEASE_ID`/`WORKSPACE_LOCK_CONVERSATION_ID`. `task_preflight.py`
+  ist read-only und schreibt nichts (kein Lock nötig); `task_reconcile.py` braucht
+  den Lock nur, wenn tatsächlich Änderungen geschrieben werden (`--dry-run` nicht).
+  Reconcile-Real-Writes verlangen beide Register als valide v2-Register (Queue
+  fehlend oder v1/`legacy_read_only` verweigert den Write fail-closed;
+  `--dry-run` meldet/plant nur). `--todoist-cache` erwartet einen lokalen
+  JSON-Snapshot `{tasks, projects?, sections?}` mit **Pflicht-`tasks`-Array**;
+  fehlende/ungültige `tasks` stoppen Preflight und Reconcile fail-closed vor jeder
+  Planung und jedem Write. Einzelne Attributionsfelder (`title`, `context_title`,
+  `evidence_ref.anchor`, `reason`, `source.id`), `context.id` sowie Register-`title`
+  lehnen Kontrollzeichen und Zeilenumbrüche ab (C0/DEL, C1 `U+0080-U+009F` inkl.
+  NEL, `U+2028`/`U+2029`); die Attribution prüft exakt fünf Zeilen und wird vor dem
+  Persistieren des `awaiting_dispatch`-Eintrags aufgebaut.
 - Dieses Bundle enthält **keine** Runtime-Dateien; alle Register liegen im
   konsumierenden Workspace.
 
 ---
 
-## ⚠️ Geltungsgrenze (disclaimer)
+## ⚠️ Geltungsgrenze (Bridge & Kompatibilität)
 
-Dieses Paket legt Fach-/Zielverträge fest und implementiert **kein** Dedupe-, Lock-,
-Validierungs- oder SaaS-Enforcement und **keine** neue Control Plane/Kernelbindung.
-Die Register (Zielvertrag Version 2) sind **noch nicht** laufzeitunterstützt und
-**nicht** mit dem beobachteten Legacy-Bestand (Version 1) kompatibel. Version 1 wird
-**read-only** als `legacy_read_only`/`review_required` behandelt; es findet **keine**
-automatische Migration/Normalisierung und **kein** `fingerprint`→`action_id`-Alias
-statt. Aktivierung von v2 und Bestandstransfer sind **separat autorisiert**. Lokale
-Adapter-IDs ersetzen **keine** (ungeprüfte) Live-Attribution.
+Die v2-Register (`review-queue.json` und `created-tasks.json`) sind als Runtime
+implementiert (Issue #191); `created-tasks.json` trägt additiv die Lifecycle-Felder
+`status` (`open`/`closed`) und `closed_at` (RFC3339-Z, nur bei `closed`).
+Der beobachtete Legacy-Bestand (`version: 1`) ist **nicht** mit v2 kompatibel und
+bleibt **read-only** (`legacy_read_only`/`review_required`): keine automatische
+Migration/Normalisierung, **kein** `fingerprint`→`action_id`-Alias und kein
+Byte-Rewrite; `task_dispatch.py` verweigert Mutationen an v1-Registern. Fehlen
+beide Register, schreibt nur das explizite `--bootstrap-empty-registers` einen
+dokumentierten leeren v2-Kontext; ein fehlendes und ein vorhandenes Register werden
+nie gebootstrappt. Malformed JSON oder unbekannte Versionen stoppen fail-closed.
+Lokale Adapter-IDs ersetzen **keine** (ungeprüfte) Live-Attribution. Änderungen am
+externen `todoist-api`-Skill (u. a. API-v1-`due_string`-Fix, `update_task.py`/
+`close_task.py`-Nutzung, `--all`/`--compact`, fehlende Section-Listings) sind
+Follow-up außerhalb von Issue #191.
 
 ---
 
 ## 📚 Referenzen
 
 - [`references/task-routing.md`](references/task-routing.md) — Prioritäten, Fälligkeit, Section-Zuweisung und die einheitliche Factored Attribution.
-- [`references/task-schemas.md`](references/task-schemas.md) — Zielverträge für `review-queue.json` und `created-tasks.json`, `action_id`/`action_ref`, Release-Gate, Legacy-Lesedisposition, Dispatch-Persistenz und Lock-/Write-Grenzen.
+- [`references/task-schemas.md`](references/task-schemas.md) — implementierte v2-Verträge für `review-queue.json` und `created-tasks.json` (inkl. Lifecycle-Felder), `action_id`/`action_ref`, Release-Gate, v1-Lesedisposition, Decision-Record, Adapter-Schnittstelle, Dispatch-Persistenz und Lock-/Write-Grenzen.
 
 Vertragshistorie: System Map L1 (`docs/system-map/`) und die L2-Karten von
 `mail-desk`; Issue #16 (kein neuer FR-Record).

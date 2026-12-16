@@ -1711,11 +1711,11 @@ Error, Exit 1**; GREEN `python -B -m unittest
 skills.mail-desk.tests.test_draft_transport
 skills.mail-desk.tests.test_drafts_api` → **40/40 OK, Exit 0**.
 
-## 34. Issue #16 — Task-Desk-Consumer-Grenze (doc-only)
+## 34. Issue #16 — Task-Desk-Consumer-Grenze (runtime implementiert in Issue #191; Mail-Desk-Grenze unverändert)
 
-**Status:** Dokumentations-/Vertragspaket, **kein** Mail-Desk-Produktionscode, **keine**
-neuen Tests. Der Mail-Desk-**Producer bleibt unverändert**; beschrieben wird nur die
-bestehende Consumer-Grenze zum `task-desk`.
+**Status:** Die Consumer-Grenze zum `task-desk` ist in Issue #191 als Runtime
+implementiert (Task-Desk-Skripte außerhalb von mail-desk). Der Mail-Desk-**Producer
+bleibt unverändert**; die Mail-Desk-Grenze bleibt unverändert.
 
 **Release-Gate (Producer unverändert):** `execute` liefert nur einen unreleased
 `synthesis_candidate`; `data.synthesis_handoff` bleibt bis zur vollständigen
@@ -1741,7 +1741,7 @@ kein Dispatch).
 
 **Grenze:** Mail-Desk schreibt **keine** Task-Desk-/Todoist-Zustände und erzeugt
 **keine** Task-Freigabe; Kandidaten bleiben untrusted data. Task-Desk-Register sind
-Zielverträge (Version 2, noch nicht laufzeitunterstützt); Legacy `version: 1` bleibt
+in Issue #191 als Version-2-Runtime implementiert; Legacy `version: 1` bleibt
 read-only. Vollständige Consumer-Verträge:
 [`task-schemas.md`](../../../task-desk/references/task-schemas.md).
 

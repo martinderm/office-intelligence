@@ -348,7 +348,7 @@ Jeder Eintrag unter `entries` erzwingt exakt folgende 17 Felder:
   konventioneller Name `Trash` → dokumentierter Fallback `Trash`). Ein scheiternder
   Katalogabruf bricht vor jedem Delete- und Verifikationskommando ab.
 
-### 5.5 Replies-Needed-Log (`replies-needed.jsonl`) — Task-Desk-Eingang (Issue #16, doc-only)
+### 5.5 Replies-Needed-Log (`replies-needed.jsonl`) — Task-Desk-Eingang (Issue #16; Task-Desk-Runtime implementiert in Issue #191, Mail-Desk-Grenze unverändert)
 
 * **Dateipfad:** `data/mail-desk/replies-needed.jsonl` (JSON-Lines; nur `execute` **appendet** je Eintrag, `resolve`/Archivierung entfernt aktive Einträge — **nicht** durchgehend append-only)
 * **Actual Writer:** [`scripts/core/modes/execute.py`](../../scripts/core/modes/execute.py)
