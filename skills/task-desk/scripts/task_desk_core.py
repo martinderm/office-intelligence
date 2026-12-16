@@ -307,7 +307,11 @@ def normalize_email_id(raw: str) -> str:
 
 
 def _has_control_chars(value: str) -> bool:
-    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+    for char in value:
+        code = ord(char)
+        if code < 0x20 or 0x7F <= code <= 0x9F or code in (0x2028, 0x2029):
+            return True
+    return False
 
 
 def _reject_control_chars(
@@ -315,7 +319,7 @@ def _reject_control_chars(
 ) -> None:
     if _has_control_chars(value):
         raise TaskDeskError(
-            f"{field} must not contain control characters or newlines",
+            f"{field} must not contain control characters, line separators, or newlines",
             error_type=error_type,
         )
 
@@ -514,6 +518,7 @@ def _validate_context(raw: Any, *, strict: bool) -> dict[str, str]:
     raw_id = raw["id"]
     if not isinstance(raw_id, str):
         raise TaskDeskError("context.id must be a string", error_type="ValidationError")
+    _reject_control_chars(raw_id, "context.id")
     trimmed = raw_id.strip()
     if not trimmed:
         raise TaskDeskError(
@@ -1315,7 +1320,8 @@ def render_attribution(decision: dict[str, Any], action_id: str) -> str:
     for line in lines:
         if _has_control_chars(line):
             raise TaskDeskError(
-                "attribution fields must not contain control characters or newlines",
+                "attribution fields must not contain control characters, line "
+                "separators, or newlines",
                 error_type="AttributionError",
                 state="review_required",
             )
@@ -1552,6 +1558,8 @@ def dispatch_record(
         if action_id not in existing_ids:
             break
     action_ref = {"action_id": action_id, "source": copy.deepcopy(source)}
+    description = render_attribution(decision, action_id)
+    arguments = build_create_task_arguments(decision, action_id, description)
     routing = _build_routing(decision)
     queue_entry: dict[str, Any] = {
         "action_id": action_id,
@@ -1580,8 +1588,6 @@ def dispatch_record(
             state="review_required",
         ) from exc
 
-    description = render_attribution(decision, action_id)
-    arguments = build_create_task_arguments(decision, action_id, description)
     task_id, failure_reason = call_create_task(
         create_script,
         arguments,

@@ -663,10 +663,15 @@ abgewiesen):
 - **Exakte 5-Zeilen-Attribution** im `description`-Argument (siehe §2), `Quelle`
   ist `evidence_ref.anchor` plus optional `" " + context_title`. Die
   Single-Line-Attributionsfelder `title`, `context_title`, `evidence_ref.anchor`,
-  `reason` und `source.id` (auch email-normalisiert) lehnen Kontrollzeichen/Newlines
-  (C0 `\x00-\x1f`, `\x7f`) ab; die Register-`title`-Validierung (Queue und Created)
-  erzwingt dasselbe, und `render_attribution` verifiziert defensiv exakt fünf Zeilen
-  (ansonsten fail-closed `AttributionError`).
+  `reason` und `source.id` (auch email-normalisiert) lehnen Kontrollzeichen und
+  Zeilenumbrüche ab: C0 (`\x00-\x1f`), DEL (`\x7f`), C1 (`U+0080-\u009f` inkl.
+  NEL `U+0085`) sowie die Unicode-Zeilenseparatoren `U+2028` und `U+2029`;
+  `context.id` wird zur Konsistenz ebenso geprüft. Die Register-`title`-Validierung
+  (Queue und Created) erzwingt dasselbe, und `render_attribution` verifiziert
+  defensiv exakt fünf Zeilen (ansonsten fail-closed `AttributionError`).
+  Attribution und `create_task.py`-Argumente werden **vor** dem Konstruieren und
+  Persistieren des `awaiting_dispatch`-Queue-Eintrags aufgebaut; ein abgelehnter
+  Record lässt die Register byte-identisch (kein Orphan-`awaiting_dispatch`).
 - **Exit/Envelope:** kanonischer JSON-Envelope `{action, success, state, message,
   data, error}` genau einzeilig via `--json`; Exit `0` Erfolg, `1` benannter
   Blocker/Business-Fehler, `2` Argumentfehler (auch argparse-Fehler als Envelope;

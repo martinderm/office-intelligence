@@ -94,9 +94,17 @@ class CoreCliContractTests(TaskDeskTestCase):
             ("title_tab", {"title": "Zeile\tTab"}),
             ("title_nul", {"title": "Zeile\x00Null"}),
             ("title_del", {"title": "Zeile\x7fDel"}),
+            ("title_nel", {"title": "Zeile\u0085Zeile"}),
+            ("title_c1_csi", {"title": "Zeile\u009bZeile"}),
+            ("title_line_separator", {"title": "Zeile\u2028Zeile"}),
+            ("title_paragraph_separator", {"title": "Zeile\u2029Zeile"}),
             (
                 "context_title_newline",
                 {"context_title": "Kontext\nAktion: injected"},
+            ),
+            (
+                "context_title_line_separator",
+                {"context_title": "Kontext\u2028Aktion: injected"},
             ),
             (
                 "anchor_newline",
@@ -117,12 +125,51 @@ class CoreCliContractTests(TaskDeskTestCase):
                 },
             ),
             (
+                "anchor_nel",
+                {
+                    "evidence_ref": {
+                        "file": EVIDENCE_REL,
+                        "anchor": "mail_message_id:a\u0085Aktion: injected",
+                    }
+                },
+            ),
+            (
+                "anchor_line_separator",
+                {
+                    "evidence_ref": {
+                        "file": EVIDENCE_REL,
+                        "anchor": "mail_message_id:a\u2028Aktion: injected",
+                    }
+                },
+            ),
+            (
+                "anchor_paragraph_separator",
+                {
+                    "evidence_ref": {
+                        "file": EVIDENCE_REL,
+                        "anchor": "mail_message_id:a\u2029Aktion: injected",
+                    }
+                },
+            ),
+            (
                 "source_email_newline",
                 {"source": {"type": "email", "id": "  <a1b2c3d4e5@example.org\n> "}},
             ),
             (
                 "source_meeting_control",
                 {"source": {"type": "meeting", "id": "meeting\x07"}},
+            ),
+            (
+                "source_meeting_line_separator",
+                {"source": {"type": "meeting", "id": "meeting\u2028x"}},
+            ),
+            (
+                "source_chat_nel",
+                {"source": {"type": "chat", "id": "chat\u0085x"}},
+            ),
+            (
+                "context_id_line_separator",
+                {"context": {"kind": "project", "id": "proj\u2028x"}},
             ),
             ("reason_newline", {"reason": "Begründung\nZeile zwei"}),
         ]
@@ -151,6 +198,9 @@ class CoreCliContractTests(TaskDeskTestCase):
             "Titel\tTab",
             "Titel\x00Null",
             "Titel\x7fDel",
+            "Titel\u0085Aktion: injected",
+            "Titel\u2028Aktion: injected",
+            "Titel\u2029Aktion: injected",
         )
         for register in ("review-queue", "created-tasks"):
             for bad_title in bad_titles:
@@ -197,6 +247,9 @@ class CoreCliContractTests(TaskDeskTestCase):
                 lambda d: d["source"].update(id="a@example.org\nx"),
             ),
             ("context_title_control", lambda d: d.update(context_title="Kontext\x1f")),
+            ("title_nel", lambda d: d.update(title="Titel\u0085Aktion: injected")),
+            ("title_line_separator", lambda d: d.update(title="Titel\u2028Aktion: injected")),
+            ("title_paragraph_separator", lambda d: d.update(title="Titel\u2029Aktion: injected")),
         ]
         for label, mutate in mutations:
             with self.subTest(case=label):

@@ -622,8 +622,11 @@ Fehlende Register bleiben unknown inventory: nur `task_dispatch.py
 --bootstrap-empty-registers` schreibt beide leeren v2-Register, und nur wenn beide
 fehlen; v1 bleibt read-only ohne Byte-Rewrite/Alias, Dispatch verweigert v1-Mutationen.
 Einzelne Attributionsfelder (`title`, `context_title`, `evidence_ref.anchor`, `reason`,
-`source.id`) und Register-`title` lehnen Kontrollzeichen/Newlines ab; die Attribution
-prüft defensiv exakt fünf Zeilen. `--todoist-cache` verlangt ein JSON-Objekt mit
+`source.id`), `context.id` und Register-`title` lehnen Kontrollzeichen und
+Zeilenumbrüche ab (C0/DEL, C1 `U+0080-U+009F` inkl. NEL, `U+2028`/`U+2029`); die
+Attribution prüft defensiv exakt fünf Zeilen und wird ebenso wie die
+Adapter-Argumente vor dem Persistieren des `awaiting_dispatch`-Eintrags aufgebaut
+(kein Orphan-Eintrag bei Ablehnung). `--todoist-cache` verlangt ein JSON-Objekt mit
 Pflicht-`tasks`-Array (fehlend/malformed ⇒ fail-closed vor Planung/Writes);
 Reconcile-Real-Writes verlangen beide Register als valide v2-Register (fehlende/v1-Queue
 verweigert den Write; `--dry-run` meldet/plant nur). Adapterwerte werden als

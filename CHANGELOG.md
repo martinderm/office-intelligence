@@ -49,10 +49,15 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
 
 #### Fixed
 
-- **Task-Desk-Härtung nach Review:** Kontrollzeichen/Newlines werden in den
-  Single-Line-Attributionsfeldern (`title`, `context_title`, `evidence_ref.anchor`,
-  `reason`, `source.id`) und in der Register-`title`-Validierung abgelehnt;
-  `render_attribution` prüft defensiv exakt fünf Zeilen. `--todoist-cache` verlangt
+- **Task-Desk-Härtung nach Review:** Kontrollzeichen und Zeilenumbrüche werden in
+  den Single-Line-Attributionsfeldern (`title`, `context_title`, `evidence_ref.anchor`,
+  `reason`, `source.id`) sowie zur Konsistenz in `context.id` und in der
+  Register-`title`-Validierung abgelehnt, einschließlich C1 (`U+0080-U+009F` inkl.
+  NEL `U+0085`) und der Unicode-Zeilenseparatoren `U+2028`/`U+2029`; `render_attribution`
+  prüft defensiv exakt fünf Zeilen. Attribution und `create_task.py`-Argumente
+  werden vor dem Persistieren des `awaiting_dispatch`-Queue-Eintrags aufgebaut, sodass
+  ein abgelehnter Record keine Register-Mutation oder Orphan-Einträge hinterlässt.
+  `--todoist-cache` verlangt
   für Preflight und Reconcile ein JSON-Objekt mit Pflicht-`tasks`-Array (fehlend/
   malformed fail-closed vor Planung/Writes); Reconcile-Real-Writes verlangen beide
   Register als valide v2-Register. `--timeout-seconds <= 0` liefert über alle drei

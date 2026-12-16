@@ -263,8 +263,10 @@ schreibt je Eintrag: `timestamp`, `envelope_id`, `message_id`, `subject`, `from`
   JSON-Snapshot `{tasks, projects?, sections?}` mit **Pflicht-`tasks`-Array**;
   fehlende/ungültige `tasks` stoppen Preflight und Reconcile fail-closed vor jeder
   Planung und jedem Write. Einzelne Attributionsfelder (`title`, `context_title`,
-  `evidence_ref.anchor`, `reason`, `source.id`) sowie Register-`title` lehnen
-  Kontrollzeichen/Newlines ab; die Attribution prüft exakt fünf Zeilen.
+  `evidence_ref.anchor`, `reason`, `source.id`), `context.id` sowie Register-`title`
+  lehnen Kontrollzeichen und Zeilenumbrüche ab (C0/DEL, C1 `U+0080-U+009F` inkl.
+  NEL, `U+2028`/`U+2029`); die Attribution prüft exakt fünf Zeilen und wird vor dem
+  Persistieren des `awaiting_dispatch`-Eintrags aufgebaut.
 - Dieses Bundle enthält **keine** Runtime-Dateien; alle Register liegen im
   konsumierenden Workspace.
 
