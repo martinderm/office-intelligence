@@ -39,31 +39,109 @@ Entwurf in den Drafts-Ordner legt.
   Wiederholung `max_retries=1`); andere Fehler propagieren. `OSError` (Start
   oder Kommunikation, Payload- und Nicht-Payload-Pfad) endet als
   `himalaya_launch_failed` mit unbekanntem Ausgang, nicht wiederholt.
-- **Löschen ohne UID MOVE:** `\Deleted` wird direkt am Envelope gesetzt und die
-  markierte Nachricht danach per `folder expunge` entfernt; ein `message delete`
-  (das eine Nicht-Trash-Nachricht in den Trash-Ordner verschiebt) wird bewusst
-  nicht verwendet. Himalaya v3 kennt **kein ID-selektives Expunge**: `imap
-  expunge <MAILBOX>` ist **IMAP-only** und **mailbox-weit** (alle `\Deleted`,
-  auch fremde); `message delete` ist nur in Trash endgültig. Deshalb brechen
-  `delete-draft` und der Pflicht-Löschschritt von `replace-draft` unter dem
-  aufgelösten v3-Profil **vor jedem Write** mit `himalaya_expunge_unsupported`
-  ab; ein Move-to-Trash ist kein Ersatz. Das Profil stammt aus derselben
-  begrenzten, gecachten `--version`-Probe wie der Kommando-Builder (keine
-  Mailbox-Aktion). Die Kommandos kommen aus der zentralen Versionsmatrix
-  (`1.2.x` → v1 byte-identisch, `3.x` → u. a. `mailbox list`,
-  `envelope list/search -m`, `message read --json`,
-  `message add --mailbox --flag draft`, `message copy -f/-t`,
-  `message move -f/-t`, `message delete -m`,
-  `flag add --flag <flag> -m`); unbekannte Versionen stoppen fail-closed vor
-  jedem Mailbox-Kommando. Unter v3 geht die kanonische Rohmail ohne den
-  v1-CRLF-Kompensator an `message add` (kein `-o plain`, kein `--json` im
-  übersetzten Kommando).
+- **Löschen ohne UID MOVE:** Unter v1 wird `\Deleted` direkt am Envelope
+  gesetzt (`flag add deleted`) und die markierte Nachricht danach per
+  `folder expunge` entfernt; ein `message delete` (das eine Nicht-Trash-Nachricht
+  in den Trash-Ordner verschiebt) wird bewusst nicht verwendet. Himalaya v3
+  kennt **kein ID-selektives Expunge** über `imap expunge <MAILBOX>`
+  (**IMAP-only** und **mailbox-weit**, alle `\Deleted`, auch fremde), und
+  `message delete` ist nur in Trash endgültig. Deshalb verlangt Option (a) für
+  `delete-draft` und den Pflicht-Löschschritt von `replace-draft` unter dem
+  aufgelösten v3-Profil eine explizite, gecachte Server-Capability-Probe über
+  das begrenzte `imap raw CAPABILITY`. Fehlt das **UIDPLUS**-Token, bricht die
+  Operation **vor jedem Write** mit `expunge_uidplus_unsupported` ab (ein
+  Move-to-Trash oder mailbox-weites Expunge ist kein Ersatz). Mit UIDPLUS läuft
+  die ID-selektive Löschung über genau ein begrenztes `imap store`
+  (`+FLAGS.SILENT`/`(\Deleted)` auf der Ziel-UID) und ein begrenztes
+  `imap raw`-Skript `SELECT "<folder>"` + `UID EXPUNGE <uid-set>`; Preflight-
+  und Postflight-Listings stellen sicher, dass nur die Ziel-UID markiert und
+  entfernt wird, und jede Abweichung stoppt ohne weiteren Write mit
+  `expunge_selection_failed`. Scheitert der Pflicht-Löschschritt von
+  `replace-draft` nach dem verifizierten Ersatz-APPEND an diesem Guard, ist das
+  Ergebnis ein `DraftPartialError` mit `new_envelope`, Journal-Status
+  `old_delete_failed` und einer Meldung, die `expunge_selection_failed` sowie
+  das mögliche Vorhandensein beider Entwürfe nennt. Das Profil stammt aus derselben begrenzten,
+  gecachten `--version`-Probe wie der Kommando-Builder (keine Mailbox-Aktion).
+  Die Kommandos kommen aus der zentralen Versionsmatrix (`1.2.x` → v1
+  byte-identisch, `3.x` → u. a. `mailbox list`, `envelope list/search -m`,
+  `message read --json`, `message add --mailbox --flag draft`,
+  `message copy -f/-t`, `message move -f/-t`, `message delete -m`,
+  `flag add --flag <flag> -m` und die eng begrenzten `imap store`/`imap raw`
+  Formen); unbekannte Versionen stoppen fail-closed vor jedem Mailbox-Kommando.
+  Unter v3 geht die kanonische Rohmail ohne den v1-CRLF-Kompensator an
+  `message add` (kein `-o plain`, kein `--json` im übersetzten Kommando).
 - **Ersetzen:** neu zuerst, alt danach (`replace_envelope_id`); das dokumentierte
   Crash-Fenster (beide Entwürfe beobachtbar) und beide Envelope-IDs landen im
-  Draft-Journal.
+  Draft-Journal. Unter v3 wird die UIDPLUS-Capability vor jedem Ersatz-APPEND
+  geprüft; ohne UIDPLUS startet kein `message add` und es gilt
+  `expunge_uidplus_unsupported`. Mit UIDPLUS wird der alte Ziel-Envelope nach
+  verifiziertem APPEND über denselben selektiven `imap store` + `imap raw`
+  `UID EXPUNGE`-Pfad gelöscht; die Antwort trägt `expunge_mode="uidplus"`,
+  `uidplus`, `flagged_uids` und `expunged_uids`.
 - **Draft-Journal:** eigene Datei `data/mail-desk/draft-journal.json` (Schema 1,
   Eintrag je Envelope-ID mit `envelope_id`/`folder`/`subject`/`to`/`date`); das
   `batch-recovery-journal.json` des Batch-Pfads bleibt unberührt.
+
+### Antwort-/Weiterleitungsentwürfe, Threading-Guard & Idempotenz (Issue #100)
+
+Der gemeinsame MIME-Compiler `scripts/core/mime.py::build_message` erzeugt die
+Rohmail für `save_draft`, `save_reply_draft` und `save_forward_draft`.
+Threading-Header `Message-ID`, `In-Reply-To` und `References` werden explizit
+als exakte ASCII-Literale geschrieben (niemals RFC 2047 kodiert, Groß-/
+Kleinschreibung und `<...>`-Form bleiben erhalten); `References` wird
+reihenfolge-treu dedupliziert und die In-Reply-To-/Quell-ID nur ergänzt, wenn
+sie fehlt. Nicht-ASCII-Betreff und Anzeigenamen werden RFC 2047 kodiert; der
+Kompatibilitätsmodus für bestehende `save_draft`-Aufrufer bleibt byte-identisch.
+
+- **`save-reply-draft --source <folder>/<envelope-id>`** (Manifest
+  `save_reply_draft`, Quellordner hierarchisch per `rsplit("/")`): leitet `To`
+  aus `Reply-To` (sonst `From`) und `Cc` aus dem Quell-Cc ab (eigene
+  Konto-Adresse und Dubletten entfernt), setzt `In-Reply-To` auf die exakte rohe
+  Quell-Message-ID und `References` auf die vollständige Quellkette inklusive
+  Quell-ID; eine neue eindeutige Message-ID wird erzeugt. `Re:`/`AW:` bleibt
+  erhalten (sonst `Re:`-Präfix). Der neue Text steht oben, darunter der
+  Originalblock (`From:`/`Date:`/`To:`/`Subject:` und Quelltext).
+- **`save-forward-draft --source <folder>/<envelope-id> -t <to>`** (Manifest
+  `save_forward_draft`): kein `In-Reply-To`/`References`, erhält `Fwd:` (oder
+  bestehendes `Re:`/`AW:`/`Fwd:`) oder setzt `Fwd:`, neue Message-ID und den
+  Block `Weitergeleitete Nachricht` mit Quell-Headern und -Text unter dem neuen
+  Text; explizite Empfänger und optionale Anhänge werden SHA-256-verifiziert
+  zurückgelesen.
+- **Text-Rücklesen (Reply/Forward/Threading):** Auch reine Text-Entwürfe aus
+  `save-reply-draft`, `save-forward-draft` sowie `save-draft` mit
+  Threading-Headern (`In-Reply-To`/`References`) werden nach dem APPEND
+  semantisch zurückgelesen: Message-ID, Subject, To/Cc/Bcc/From, Date, der
+  dekodierte Text und die exakten Threading-Header müssen übereinstimmen; ein
+  fehlender/umschriebener `In-Reply-To`/`References`-Header oder ein
+  Rücklesefehler endet fail-closed mit `draft_verification_failed` (nie Erfolg).
+  Nur `verified="content"` nach bestandenem Vergleich.
+- **`save-draft`-Optionen und -Guard:** `--cc`, `--bcc`, `--in-reply-to`,
+  `--references`, `--allow-unthreaded` und `--idempotency-key` (Py-API als
+  Keywords). `save-reply-draft` und `save-forward-draft` akzeptieren ebenfalls
+  `--cc`, `--bcc` und `--idempotency-key` (Manifest: `cc`, `bcc`,
+  `idempotency_key`; zusätzlich `from_addr`, `date`, `message_id`,
+  `attachments` und optional ein account-identischer `account`-Schlüssel;
+  unbekannte Schlüssel werden abgewiesen statt still ignoriert). Ohne
+  `from_addr` wird `From` aus der gebundenen Account-Config abgeleitet. Ein
+  Betreff mit `Re:`/`AW:` ohne Threading-Header endet
+  fail-closed mit `draft_unthreaded_reply_refused`; nur der ausdrückliche
+  Schalter `--allow-unthreaded` (`allow_unthreaded=True`) erlaubt ihn und
+  markiert das Ergebnis mit `unthreaded_override=true`.
+- **Idempotenz:** `--idempotency-key` (auch bei Reply/Forward) persistiert einen
+  Fingerabdruck im Draft-Journal. Ein Retry mit gleichem Schlüssel und gleicher
+  Nutzlast liefert den verifizierten Entwurf ohne zweiten APPEND; eine
+  abweichende Nutzlast endet als `draft_idempotency_conflict`, ein nicht
+  verifizierter Vorzustand als `draft_idempotency_state_ambiguous` (kein
+  Duplikat-APPEND).
+- **Roh-Validierung & Liste:** `validate-raw-draft --eml PATH` (Manifest
+  `validate_raw_draft`) ist ein reiner Dry-run über den bestehenden Raw-EML-Pfad
+  mit begrenzter Zonenpfad-Auflösung: null Mailbox-Kommandos, null Journal- oder
+  Dateischreibungen. `list-drafts` (Manifest `list_drafts`) liest verifiziert
+  ohne Mutation Betreff/Empfänger/Datum sowie Anhang-Inventar (Dateiname,
+  MIME-Typ, SHA-256) und bewahrt rohe/normalisierte Message-IDs.
+- **Rohe Message-ID:** Der v3-Read-Pfad liefert `raw_message_id` exakt in
+  Original-Schreibweise neben der normalisierten `message_id`
+  (`core/himalaya.py::_details_from_v3_view`); Dedupe nutzt nur die Normalform.
 
 ### Dateianhänge (Issue #18, erste Lieferung)
 

@@ -8,6 +8,75 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
 
 ## [Unreleased]
 
+### 2026-12-16 - Mail-Desk: v3 UIDPLUS-ID-selektives Draft-Löschen (Issue #184 Option a)
+
+#### Added
+
+- **UIDPLUS-Capability & begrenzte v3-Expunge-Pfade:** `core/himalaya.py`
+  probe und cached die Serverfähigkeit pro aufgelöster Installation/Profil/
+  Config/Account über das explizite, begrenzte `imap raw CAPABILITY` und
+  akzeptiert nur eine exakte Serverantwort mit dem Token `UIDPLUS`. Fehlt sie
+  oder schlägt die Probe fehl, brechen `delete_draft` und `replace_draft` vor
+  jedem Write mit `expunge_uidplus_unsupported` ab.
+- **ID-selektives Löschen:** `delete_draft` listet vorab (Ziel vorhanden, kein
+  fremdes `\Deleted`), setzt per genau einem begrenzten `imap store`
+  (`+FLAGS.SILENT`/`(\Deleted)`) nur die Ziel-UID, verifiziert post-store nur
+  die Zielmarkierung, führt ein begrenztes `imap raw`-Skript
+  `SELECT "<folder>"` + `UID EXPUNGE <uid-set>` aus und prüft post-expunge Ziel
+  weg/alle anderen intakt. Jede Abweichung stoppt ohne weiteren Write mit
+  `expunge_selection_failed`. Die Antwort trägt `expunge_mode="uidplus"`,
+  `uidplus`, `flagged_uids` und `expunged_uids`; `replace_draft` prüft die
+  Capability vor dem Ersatz-APPEND und nutzt nach verifiziertem APPEND denselben
+  selektiven Löschpfad.
+- **Übersetzungsgrenze:** `core/himalaya_profile.py::translate_v3_arguments`
+  akzeptiert nur `imap raw CAPABILITY`, das exakte
+  `SELECT "<folder>"`+`UID EXPUNGE <uid-set>`-Skript und `imap store` mit
+  expliziter Ordnerangabe, `+FLAGS.SILENT`/`(\Deleted)` und numerischen UIDs;
+  `imap expunge`/`folder expunge`/andere `imap`-Formen werden fail-closed
+  abgewiesen (`himalaya_expunge_unsupported`/`himalaya_command_unsupported`).
+  Kein `message delete`, kein Move-to-Trash, kein mailbox-weites Expunge.
+- Synchronisiert: `references/drafts-and-attachments.md`,
+  `references/backends/himalaya.md`, `references/cli-operations.md`,
+  `SKILL.md`, L1-/L2-System-Map (`README`, `processes`, `effects`, `objects`).
+
+### 2026-12-16 - Mail-Desk: Draft-Pfad Reply/Forward, MIME-Compiler, Dry-Run, Liste & Idempotenz (Issue #100)
+
+#### Added
+
+- **Gemeinsamer MIME-Compiler:** `skills/mail-desk/scripts/core/mime.py::build_message`
+  für `save_draft`/`save_reply_draft`/`save_forward_draft`; `Message-ID`,
+  `In-Reply-To` und `References` werden exakt als ASCII-Literale geschrieben
+  (niemals RFC 2047, exakte Schreibweise/`<...>`), References dedupliziert und
+  die Quell-/Antwort-ID nur bei Fehlen ergänzt; Nicht-ASCII-Betreff und
+  Anzeigenamen werden RFC 2047 kodiert; der bisherige
+  `build_draft_message`-Output bleibt byte-identisch.
+- **Antwort-/Weiterleitungsentwürfe:** `save-reply-draft`/`save_reply_draft`
+  leiten To/Cc/Betreff (`Re:`/`AW:`), `In-Reply-To` und `References` aus
+  `<folder>/<envelope-id>` ab und hängen einen deterministischen Originalblock
+  unter den neuen Text; `save-forward-draft`/`save_forward_draft` nutzen den
+  Block `Weitergeleitete Nachricht` ohne Threading-Header; Anhänge werden per
+  SHA-256 zurückgelesen. `save-draft` unterstützt `--cc`, `--bcc`,
+  `--in-reply-to`, `--references`, gebundenes Account-`From`,
+  `--allow-unthreaded` und `--idempotency-key`.
+- **Guards/Idempotenz:** `Re:`/`AW:`-Betreff ohne Threading-Header bricht
+  fail-closed mit `draft_unthreaded_reply_refused` ab (Override setzt
+  `unthreaded_override`); Idempotenzschlüssel im Draft-Journal liefern
+  verifizierte Retries ohne zweiten APPEND und stoppen bei Konflikt/unverifiziertem
+  Zustand mit `draft_idempotency_conflict`/`draft_idempotency_state_ambiguous`.
+- **Read-only & Lookup:** `validate-raw-draft --eml` ist ein reiner Dry-run ohne
+  Mailbox-/Journal-Write; `list-drafts` listet Drafts inklusive
+  Anhang-Inventar (Dateiname, MIME-Typ, SHA-256) read-only.
+  `find_envelopes_by_message_id` beendet unvollständige v1-Listungen sofort ohne
+  Header-Reads und nutzt unter v3 die strukturierte Suche
+  `envelope search mid:<normalized>` (fail-closed) auch in
+  `verify_in_target_folder`; der v3-Read bewahrt `raw_message_id` exakt neben
+  normalisierter `message_id`.
+- Synchronisiert: `skills/mail-desk/SKILL.md`,
+  `skills/mail-desk/references/drafts-and-attachments.md`,
+  `skills/mail-desk/references/cli-operations.md`, L1-/L2-System-Map
+  (`README`, `processes`, `effects`, `objects`); Regressionen in
+  `skills/mail-desk/tests/test_issue100_draft_path.py`.
+
 ### 2026-12-16 - Meeting-Desk: Python-Automatisierung & Orchestrierung (Issue #190)
 
 #### Added

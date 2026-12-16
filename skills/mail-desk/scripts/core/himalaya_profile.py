@@ -15,7 +15,11 @@ Supported profiles (fail-closed for everything else):
   ``message delete -m`` and ``flag add --flag <FLAG> -m`` (the v1-only
   ``deleted`` value fails closed).  v3 has **no ID-selective expunge**:
   ``imap expunge <MAILBOX>`` is IMAP-only and mailbox-wide, so the ``folder
-  expunge`` family stays refused.
+  expunge`` family stays refused.  Only two narrowly bounded ``imap`` raw/store
+  forms have a v3 mapping: the read-only ``imap raw CAPABILITY`` probe and
+  ``imap store`` (setting ``\\Deleted`` silently on explicit numeric UIDs), plus
+  the exact ``SELECT "<folder>"\\r\\nUID EXPUNGE <uid-set>`` script for a
+  UIDPLUS-capable server.  Everything else fails closed.
 """
 
 from __future__ import annotations
@@ -336,11 +340,7 @@ def _translate_folder(tokens: list[str]) -> list[str]:
             return ["--json", "mailbox", "create", "--parent", parent, name]
         return ["--json", "mailbox", "create", name]
     if subcommand == "expunge":
-        raise ProfileError(
-            EXPUNGE_UNSUPPORTED_REASON,
-            "Himalaya v3 has no ID-selective expunge; `imap expunge` is IMAP-only and "
-            "mailbox-wide. No mailbox command was sent.",
-        )
+        raise _mailbox_wide_expunge_error()
     raise ProfileError(COMMAND_UNSUPPORTED_REASON, "This 'folder' command has no v3 mapping.")
 
 
@@ -468,6 +468,137 @@ def _translate_flag(tokens: list[str]) -> list[str]:
 
 _TRANSFER_VALUE_FLAGS = ("-t", "--target", "-f", "--folder")
 
+_UID_SET_PATTERN = re.compile(r"^\d+(?::\d+)?(?:,\d+(?::\d+)?)*$")
+_UID_TOKEN_PATTERN = re.compile(r"^\d+(?:,\d+)*$")
+_SELECT_SCRIPT_LINE = re.compile(r'^SELECT "([^"\\\r\n\x00-\x1f]+)"$')
+_EXPUNGE_SCRIPT_LINE = re.compile(r"^UID EXPUNGE (\S+)$")
+
+
+def _mailbox_wide_expunge_error() -> ProfileError:
+    return ProfileError(
+        EXPUNGE_UNSUPPORTED_REASON,
+        "Himalaya v3 has no ID-selective expunge; `imap expunge` is IMAP-only and "
+        "mailbox-wide. No mailbox command was sent.",
+    )
+
+
+def _translate_imap_store(rest: Sequence[str]) -> list[str]:
+    """Map the bounded ``imap store`` request to the v3 mailbox form.
+
+    Accepted shape: one explicit folder (``-f/--folder`` or ``-m/--mailbox``),
+    then exactly ``+FLAGS.SILENT``, ``(\\Deleted)`` and one or more explicit
+    numeric UID tokens (a comma list is preserved verbatim).  Any other flag,
+    mode, flag value or non-numeric UID fails closed.
+    """
+    folder: str | None = None
+    positionals: list[str] = []
+    index = 0
+    tokens = list(rest)
+    while index < len(tokens):
+        token = tokens[index]
+        if token in ("-f", "--folder", "-m", "--mailbox"):
+            if index + 1 >= len(tokens) or folder is not None:
+                raise ProfileError(
+                    COMMAND_UNSUPPORTED_REASON,
+                    "A v3 'imap store' needs exactly one folder option with a value; it was not sent.",
+                )
+            folder = tokens[index + 1]
+            index += 2
+            continue
+        if token.startswith("--folder=") or token.startswith("--mailbox="):
+            if folder is not None:
+                raise ProfileError(
+                    COMMAND_UNSUPPORTED_REASON,
+                    "A v3 'imap store' needs exactly one folder option; it was not sent.",
+                )
+            folder = token.partition("=")[2]
+            index += 1
+            continue
+        if token.startswith("-"):
+            raise ProfileError(
+                COMMAND_UNSUPPORTED_REASON,
+                "This v3 'imap store' option has no bounded mapping; it was not sent.",
+            )
+        positionals.append(token)
+        index += 1
+    if folder is None or not folder.strip() or any(ord(char) < 32 for char in folder):
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "A v3 'imap store' needs an explicit non-empty -f/--folder (or -m/--mailbox); it was not sent.",
+        )
+    if (
+        len(positionals) < 3
+        or positionals[0] != "+FLAGS.SILENT"
+        or positionals[1] != "(\\Deleted)"
+    ):
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "A v3 'imap store' is bounded to '+FLAGS.SILENT (\\Deleted)' with explicit numeric UIDs; "
+            "it was not sent.",
+        )
+    uid_tokens = positionals[2:]
+    if any(_UID_TOKEN_PATTERN.fullmatch(uid) is None for uid in uid_tokens):
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "A v3 'imap store' accepts only explicit numeric UID tokens; it was not sent.",
+        )
+    return ["imap", "store", "-m", folder, "+FLAGS.SILENT", "(\\Deleted)", *uid_tokens]
+
+
+def _translate_imap_raw(tokens: Sequence[str]) -> list[str]:
+    """Map the bounded read-only capability probe or the SELECT+UID EXPUNGE script."""
+    if len(tokens) != 3:
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "A v3 'imap raw' needs exactly one bounded script token; it was not sent.",
+        )
+    script = tokens[2]
+    if not isinstance(script, str) or not script or "\x00" in script:
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "A v3 'imap raw' needs one non-empty bounded script token; it was not sent.",
+        )
+    if script.strip().upper() == "CAPABILITY":
+        return ["imap", "raw", "CAPABILITY"]
+    if "\r" in script.replace("\r\n", ""):
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "A v3 'imap raw' script must use CRLF or LF line separators only; it was not sent.",
+        )
+    lines = script.replace("\r\n", "\n").split("\n")
+    if len(lines) != 2:
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "This v3 'imap raw' script form has no bounded mapping; it was not sent.",
+        )
+    select_match = _SELECT_SCRIPT_LINE.fullmatch(lines[0])
+    expunge_match = _EXPUNGE_SCRIPT_LINE.fullmatch(lines[1])
+    if select_match is None or expunge_match is None:
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "A v3 'imap raw' script is bounded to 'SELECT \"<folder>\"' followed by "
+            "'UID EXPUNGE <uid-set>'; it was not sent.",
+        )
+    if _UID_SET_PATTERN.fullmatch(expunge_match.group(1)) is None:
+        raise ProfileError(
+            COMMAND_UNSUPPORTED_REASON,
+            "A v3 'imap raw' UID EXPUNGE set accepts only numeric UIDs/ranges; it was not sent.",
+        )
+    return ["imap", "raw", script]
+
+
+def _translate_imap(tokens: Sequence[str]) -> list[str]:
+    if len(tokens) < 2:
+        raise ProfileError(COMMAND_UNSUPPORTED_REASON, "This 'imap' command has no v3 mapping.")
+    subcommand = tokens[1]
+    if subcommand == "expunge":
+        raise _mailbox_wide_expunge_error()
+    if subcommand == "raw":
+        return _translate_imap_raw(tokens)
+    if subcommand == "store":
+        return _translate_imap_store(tokens[2:])
+    raise ProfileError(COMMAND_UNSUPPORTED_REASON, "This 'imap' command has no v3 mapping.")
+
 
 def translate_v3_arguments(args: Sequence[str]) -> list[str]:
     """Translate the adapter's logical argv into the documented v3 argv.
@@ -495,6 +626,8 @@ def translate_v3_arguments(args: Sequence[str]) -> list[str]:
         return _translate_message(tokens)
     if head == "flag":
         return _translate_flag(tokens)
+    if head == "imap":
+        return _translate_imap(tokens)
     raise ProfileError(
         COMMAND_UNSUPPORTED_REASON,
         "This Himalaya command family has no documented v3 mapping; it was not sent.",

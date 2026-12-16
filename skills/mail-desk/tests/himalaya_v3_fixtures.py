@@ -84,10 +84,10 @@ _VALUE_FLAGS = frozenset(
     }
 )
 
-_SUBCOMMAND_HEADS = frozenset({"envelope", "mailbox", "message", "flag", "folder"})
+_SUBCOMMAND_HEADS = frozenset({"envelope", "mailbox", "message", "flag", "folder", "imap"})
 
 _SUBCOMMAND_TAILS = frozenset(
-    {"list", "search", "read", "add", "copy", "move", "delete", "expunge", "save", "export", "thread"}
+    {"list", "search", "read", "add", "copy", "move", "delete", "expunge", "save", "export", "thread", "raw", "store"}
 )
 
 
@@ -473,18 +473,25 @@ class V3MailboxTransport(HimalayaTransport):
         *,
         folders: Iterable[str] = ("INBOX", "Drafts", "Archive"),
         envelopes: dict[str, Iterable[dict[str, Any]]] | None = None,
+        uidplus: bool = True,
     ) -> None:
         super().__init__(version_output)
         self.folders: list[str] = [str(name) for name in folders]
         self.state: dict[str, list[dict[str, Any]]] = {name: [] for name in self.folders}
         for folder, entries in (envelopes or {}).items():
             self.state.setdefault(str(folder), []).extend(dict(entry) for entry in entries)
+        #: Whether the scripted server advertises the IMAP ``UIDPLUS`` capability.
+        self.uidplus = bool(uidplus)
         #: ``--page-token`` value (or ``None`` for the first page) -> object payload.
         self.schema_pages: dict[str | None, dict[str, Any]] = {}
         #: Raw EML bytes keyed by envelope id, served by ``message read --raw``.
         self.raw_eml: dict[str, bytes] = {}
         #: Per-command overrides: ``"envelope list"`` -> callable(Command) -> str.
         self.responders: dict[str, Callable[[Command], str]] = {}
+        #: Fault injection for ``imap store`` / ``imap raw`` guardrail tests.
+        self.store_extra_flags: tuple[str, ...] = ()
+        self.expunge_extra_uids: tuple[str, ...] = ()
+        self.expunge_skip_uids: tuple[str, ...] = ()
         self._next_id = 900
 
     # -- seeding -----------------------------------------------------------
@@ -561,11 +568,29 @@ class V3MailboxTransport(HimalayaTransport):
             raise ForbiddenV1Command(
                 f"v3 envelope search needs -m/--mailbox: {command.argv!r}"
             )
-        entries = [dict(entry) for entry in self.state.get(folder, [])]
+        schema_fallback = False
+        if folder in self.state and self.state.get(folder):
+            entries = [dict(entry) for entry in self.state.get(folder, [])]
+        elif self.schema_pages:
+            # The issue #160 tests seed only ``schema_pages`` (not ``state``).
+            # A structured search against that scripted server returns the
+            # page entries so a server-side lookup still yields the full
+            # listing diagnostics the legacy tests assert.
+            page = self.schema_pages.get(None)
+            if page is None:
+                page = next(iter(self.schema_pages.values()), {})
+            entries = [
+                dict(entry) for entry in page.get("envelopes", []) if isinstance(entry, dict)
+            ]
+            schema_fallback = True
+        else:
+            entries = [dict(entry) for entry in self.state.get(folder, [])]
         queries = [token for token in command.positionals if token]
         for query in queries:
             prefix, _, value = query.partition(":")
             value = unquote_query_value(value)
+            if prefix == "mid" and schema_fallback:
+                continue
             if prefix == "subject":
                 entries = [entry for entry in entries if value.lower() in str(entry.get("subject") or "").lower()]
             elif prefix == "from":
@@ -639,6 +664,9 @@ class V3MailboxTransport(HimalayaTransport):
         )
         self._next_id += 1
         self.state.setdefault(folder, []).append(entry)
+        # The v3 read-back path (``message read --raw --json``) must resolve the
+        # appended message by its new envelope id (attachment mode / replace).
+        self.raw_eml[str(entry["id"])] = raw
         return ""
 
     def _h_message_copy(self, command: Command) -> str:
@@ -697,6 +725,77 @@ class V3MailboxTransport(HimalayaTransport):
                 entry.setdefault("flags", []).append({"raw": flag, "iana": iana})
         return ""
 
+    def _mark_deleted(self, folder: str, uids: Iterable[str]) -> None:
+        wanted = {str(uid) for uid in uids}
+        for entry in self.state.get(folder, []):
+            if str(entry.get("id")) in wanted:
+                flags = entry.setdefault("flags", [])
+                if not any(str(flag.get("raw", "")) == "\\Deleted" for flag in flags):
+                    flags.append({"raw": "\\Deleted", "iana": None})
+
+    def _h_imap_store(self, command: Command) -> str:
+        """Bounded ``imap store`` path used to set ``\\Deleted`` on target UIDs only."""
+        folder = command.option("-m", "--mailbox") or ""
+        if not folder:
+            raise ForbiddenV1Command(f"v3 imap store needs -m/--mailbox: {command.argv!r}")
+        positionals = list(command.positionals)
+        if (
+            len(positionals) < 3
+            or positionals[0] != "+FLAGS.SILENT"
+            or positionals[1] != "(\\Deleted)"
+        ):
+            raise AssertionError(f"unexpected bounded imap store arguments: {command.argv!r}")
+        uids = [str(uid) for uid in positionals[2:]]
+        self._mark_deleted(folder, uids)
+        self._mark_deleted(folder, self.store_extra_flags)
+        return "OK STORE completed\r\n"
+
+    @staticmethod
+    def _expand_uid_set(value: str) -> set[str]:
+        uids: set[str] = set()
+        for part in value.split(","):
+            part = part.strip()
+            if ":" in part:
+                start_text, end_text = part.split(":", 1)
+                if start_text.isdigit() and end_text.isdigit():
+                    start, end = int(start_text), int(end_text)
+                    if start <= end and end - start <= 10_000:
+                        uids.update(str(uid) for uid in range(start, end + 1))
+                continue
+            if part.isdigit():
+                uids.add(part)
+        return uids
+
+    def _h_imap_raw(self, command: Command) -> str:
+        """Bounded raw IMAP path: ONLY ``CAPABILITY`` or SELECT + UID EXPUNGE."""
+        script = command.positionals[0] if len(command.positionals) == 1 else ""
+        stripped = script.strip()
+        if stripped.upper() == "CAPABILITY":
+            capabilities = "IMAP4rev1 UIDPLUS" if self.uidplus else "IMAP4rev1"
+            return f"* CAPABILITY {capabilities}\r\nOK CAPABILITY completed\r\n"
+        lines = stripped.replace("\r\n", "\n").split("\n")
+        if (
+            len(lines) == 2
+            and lines[0].startswith('SELECT "')
+            and lines[0].endswith('"')
+            and lines[1].startswith("UID EXPUNGE ")
+        ):
+            folder = lines[0][len('SELECT "'):-1]
+            if folder and '"' not in folder and "\n" not in folder:
+                target = self._expand_uid_set(lines[1][len("UID EXPUNGE "):])
+                self.expunge_uids(folder, target)
+                return "OK UID EXPUNGE completed\r\n"
+        raise AssertionError(f"unexpected bounded imap raw script: {script!r}")
+
+    def expunge_uids(self, folder: str, target: set[str]) -> None:
+        """Apply the fixture's UID EXPUNGE semantics including fault injection."""
+        extra = {str(uid) for uid in self.expunge_extra_uids}
+        skipped = {str(uid) for uid in self.expunge_skip_uids}
+        removed = (target - skipped) | extra
+        self.state[folder] = [
+            entry for entry in self.state.get(folder, []) if str(entry.get("id")) not in removed
+        ]
+
 
 _V3_HANDLERS: dict[str, Callable[[V3MailboxTransport, Command], str]] = {
     "mailbox list": V3MailboxTransport._h_mailbox_list,
@@ -708,6 +807,8 @@ _V3_HANDLERS: dict[str, Callable[[V3MailboxTransport, Command], str]] = {
     "message move": V3MailboxTransport._h_message_move,
     "message delete": V3MailboxTransport._h_message_delete,
     "flag add": V3MailboxTransport._h_flag_add,
+    "imap raw": V3MailboxTransport._h_imap_raw,
+    "imap store": V3MailboxTransport._h_imap_store,
 }
 
 
