@@ -51,6 +51,75 @@ Es wird verschoben, nicht kopiert; die Registerpfade sind SSOT.
   (z. B. `--upgrade`) sind Fehler, keine stille Migration.
 - Fehlendes Register ≠ beschädigtes Register: ein fehlendes Register wird neu
   angelegt, ein beschädigtes oder nacktes Array wird abgewiesen.
+- **Issue #190 — Publish/Retitle per CLI:** Summary-Ersatz läuft über
+  `ingest_meeting.py --publish-summary --meeting-id <id> --summary <datei>
+  --workspace <ws> [--reviewed] [--dry-run|--apply] --json`; mit `--apply` und
+  eigener Lease ersetzt er nur die registrierte, Writer-eigene Summary. Plan ist
+  Default (keine Lease, keine Mutation). `--reviewed` setzt bei Erfolg
+  `content_status: "curated"`, `review_recommended: false` und entfernt
+  `content-changed` aus `review_reason` (andere Tokens in Reihenfolge bleiben;
+  bei byte-identischer Summary nur die Register-Transition). Ohne `--reviewed`
+  bleibt geänderter Inhalt `provisional`/reviewpflichtig; wiederholte
+  `content-changed`-Einträge werden dedupliziert. Titelkorrektur läuft über
+  `--retitle --meeting-id <id> --title "<Titel>"` (plan/apply, gleiche
+  Lease-Regel) und lässt Pfade, Slugs, Raw, Bodies und Review-/Inhaltsstatus
+  unverändert.
+
+### 2b. Deterministischer Meeting-Loop: Collect → kuratierter LLM-Pass → Apply/Verify
+
+- **Collect (`meeting_preflight.py`, read-only, keine Lease):**
+  `--workspace <ws> --meeting-id <id> --detail-json <pfad> [--date YYYY-MM-DD]
+  [--open-tasks <pfad>] --json` liefert im Sechs-Feld-Envelope `data.schema:
+  "meeting-preflight/1"` den Registervergleich (`registered`/`new`),
+  das kompakte Arbeitspaket (Utterances `[<idx> | <mm:ss> | <speaker>] <text>`,
+  `summary_md2`, Speaker-Labels/-Vorschlag), begrenzte Entity-Kandidaten aus den
+  Workspace-Referenzen, `evid_context` mit strukturierten `entries` (Meeting-Tag)
+  und `month_entries` (Monat, andere Tage/Journale) inkl. `journal`, `title`,
+  `meeting_id` und `next_evid_id` (`null` bei ausgeschöpfter Sequenz) sowie
+  normalisierte offene Tasks. Fehlende/ungültige Eingaben enden Exit 2 ohne
+  Schreiben; ein beschädigtes/Legacy-Register ist fail-closed.
+- **Ein kuratierter LLM-Pass:** Auf Basis des Pakets Korrekturen
+  (`meeting-corrections/1`, belegte Refs), bei Bedarf eine neue Summary und die
+  EVID-Entscheidungen (`--evid-input`) erzeugen. Ohne registriertes Meeting
+  zuerst initialer Ingest; Titelkorrektur vor der Publikation per `--retitle`.
+  Die CLI-Subcommands weisen modus-irrelevante Optionen (`--retitle --reviewed`,
+  `--retitle --summary`, `--publish-summary --title`, `--transcript`, `--raw`
+  usw.) vor Planung/Mutation mit Exit 2 ab.
+- **Apply/Verify (`finalize_meeting.py`):** Ein Aufruf validiert Korrekturen,
+  baut/prüft das bereinigte Transkript über den Builder/Writer (echte Zähler
+  `corrections_count`/`unklar_count`), publiziert optional die Summary (inkl.
+  `--reviewed`) und rendert/insertiert optional einen EVID-Block atomar ins
+  kanonische Monats-Journal. Plan/Dry-run ist Default ohne Lease/Mutation;
+  `--apply` verlangt eine eigene Lease und ein ruhiges Journal, prüft alle
+  Stufen vor der ersten Mutation und liefert Exit 0/2/3 (`meeting-finalize/1`).
+  EVID-Ziel: `memory/evidence/{topics/<topic>|projects/<project>}/YYYY-MM.md`
+  (Topic vor Projekt; Dateiname exakt Meeting-Monat), ungemappte Meetings brauchen
+  `--journal` innerhalb `memory/evidence/`; registrierte Artefakt-/Ownership-Pfade
+  werden abgewiesen. Der gerenderte Block folgt SKILL §4 mit Datum
+  (`dateString` oder `meeting_date`), Teilnehmern (Input > Register >
+  `unbekannt`), `Quelle` mit stabiler `meeting_id` und kanonischem
+  `summary_path` (Datei muss existieren), Beschlussliste, echten
+  `corrections_count`/`unklar_count`-Zählern und Tags `[meeting,
+  topic-or-project-slug, ...extras]`. EVID-ID explizit (`--evid-id`, Datumsteil
+  = `meeting_date`, über alle Tagesjournale geprüft) oder nächste freie Sequenz;
+  erneuter Default-Lauf findet den Block derselben stabilen `meeting_id` im
+  Monat (identisch = No-op, abweichend = Rejection); identischer Block gleicher
+  ID = No-op. `--reviewed` ohne `--summary` sowie `--evid-id`/`--journal` ohne
+  `--evid-input` werden Exit 2 abgewiesen.
+- **Builder-Einzelweg:** `build_clean_transcript.py --check` fällt nie auf den
+  Dateinamen-Stamm zurück (Meeting-ID aus dem Frontmatter der `--out`-Datei oder
+  Exit 2), läuft für reines `--check` auch ohne `--workspace` (kanonisches
+  Zonensegment des `--raw`-Pfads), und mit `--workspace` + `--meeting-id` werden
+  ausgelassene Pfade/Metadaten samt Standard `<stem>.corrections.json` aus
+  `meetings.json` aufgelöst (explizite Optionen gewinnen). Die Register-Auflösung
+  greift genau dann, wenn mindestens eine Pfadoption `--raw`/`--corrections`/
+  `--out` fehlt; bei allen drei expliziten Pfaden bleiben ausgelassene
+  `--title`/`--date` leer (Legacy-Explizitmodus). Alias-Treffer über
+  `source.external_id` verwenden die stabile `meeting_id` des Eintrags; die
+  `--out`-Frontmatter-Lesung ist containment-geprüft und auf reguläre Dateien
+  ≤ 4 MiB begrenzt. Die
+  Pflichtkette Builder-Lauf/`--check`/Summary-Review bleibt auch bei Nutzung des
+  Finalize-Helfers inhaltlich bindend.
 
 ---
 
