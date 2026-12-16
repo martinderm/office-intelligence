@@ -27,7 +27,7 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
   --all --compact --json`, `create_task.py` mit bounded Timeout, injizierbarem
   Runner und `--todoist-cache`-Vorrang); `dispatch_unknown` ohne Retry bei
   Timeout/Non-zero/Malformed/fehlender Task-ID/Index-Write-Fehler.
-- **Hermetische Tests:** 6 Testmodule / 59 Testmethoden unter
+- **Hermetische Tests:** 5 Testmodule + 1 Support-Modul / 66 Testmethoden unter
   `skills/task-desk/tests/` mit synthetischen Workspaces, Fake-Adaptern und echter
   shared `workspace_lock_guard`-Integration (Guard in place, nie kopiert).
 
@@ -42,12 +42,22 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
 - **Synchronisierte Dokumentation:** `skills/task-desk/SKILL.md`,
   `references/task-schemas.md` und `references/task-routing.md` von doc-only auf
   implementierte Runtime aktualisiert; L1-System-Map (`README.md`, `objects.md`,
-  `processes.md`, `effects.md`) mit frischer Metrik (13 Dateien, 6 Testmodule /
-  59 Testmethoden) sowie die Task-Desk-Aussagen der Mail-Desk-L2 minimal
-  synchronisiert (`synthesis.md`-Bezug und „kein `batch-runner.md`“ erhalten).
+  `processes.md`, `effects.md`) mit frischer Metrik (13 Dateien, 5 Testmodule +
+  1 Support-Modul / 66 Testmethoden) sowie die Task-Desk-Aussagen der
+  Mail-Desk-L2 minimal synchronisiert (`synthesis.md`-Bezug und „kein
+  `batch-runner.md`“ erhalten).
 
 #### Fixed
 
+- **Task-Desk-Härtung nach Review:** Kontrollzeichen/Newlines werden in den
+  Single-Line-Attributionsfeldern (`title`, `context_title`, `evidence_ref.anchor`,
+  `reason`, `source.id`) und in der Register-`title`-Validierung abgelehnt;
+  `render_attribution` prüft defensiv exakt fünf Zeilen. `--todoist-cache` verlangt
+  für Preflight und Reconcile ein JSON-Objekt mit Pflicht-`tasks`-Array (fehlend/
+  malformed fail-closed vor Planung/Writes); Reconcile-Real-Writes verlangen beide
+  Register als valide v2-Register. `--timeout-seconds <= 0` liefert über alle drei
+  CLIs einen Argumentfehler-Envelope mit Exit 2; `create_task.py` erhält alle Werte
+  in argparse-sicherer `--option=value`-Form (Titel/Werte mit führendem `-`).
 - **Task-Desk-Vertragskonformität:** `todoist-api` bleibt unverändert; dessen
   API-v1-`due_string`-Fix, Nutzung von `update`/`close`, `--all`/`--compact` und
   fehlende Section-Listings sind ausdrücklich Follow-up außerhalb dieses PRs.

@@ -189,10 +189,46 @@ class DispatchCliTests(TaskDeskTestCase):
                 rc, envelope = self.dispatch_run(ws, record_file, fake)
                 self.assertEqual(0, rc, envelope)
                 argv = fake.calls("create_task")[0]["argv"]
-                self.assertIn("--priority", argv)
+                self.assertTrue(has_option(argv, "--priority"))
                 self.assertEqual(expected, option_value(argv, "--priority"))
                 queue_item = ws.read_json("memory/evidence/todos/review-queue.json")["entries"][0]
                 self.assertEqual(priority, queue_item["routing"]["priority"])
+
+    def test_title_and_values_starting_with_dash_dispatch_with_option_equals_form(self):
+        fake = self.prepare_dispatch_workspace()
+        record = decision(
+            title="-foo",
+            project_id="-project-alpha",
+            section_id="-section-1",
+            due_string="-tomorrow",
+            labels=["-ops", "follow-up"],
+            context_title="-Kontext",
+        )
+        record_file = self.decision_file(self.ws, record)
+        rc, envelope = self.dispatch_run(self.ws, record_file, fake)
+        self.assertEqual(0, rc, envelope)
+        self.assertTrue(envelope["success"])
+        self.assertEqual(1, fake.call_count("create_task"))
+        argv = fake.calls("create_task")[0]["argv"]
+        self.assertIn("--content=-foo", argv)
+        self.assertNotIn("--content", argv)
+        self.assertEqual("-foo", option_value(argv, "--content"))
+        description = option_value(argv, "--description")
+        self.assertIsNotNone(description)
+        lines = description.split("\n")
+        self.assertEqual(5, len(lines))
+        self.assertEqual("Aktion: -foo", lines[0])
+        self.assertEqual("Quelle: mail_message_id:a1b2c3d4e5@example.org -Kontext", lines[1])
+        self.assertEqual("-project-alpha", option_value(argv, "--project-id"))
+        self.assertEqual("-section-1", option_value(argv, "--section-id"))
+        self.assertEqual("-tomorrow", option_value(argv, "--due-string"))
+        self.assertEqual("-ops,follow-up", option_value(argv, "--labels"))
+        self.assertIn("--json", argv)
+        queue_item = self.ws.read_json("memory/evidence/todos/review-queue.json")["entries"][0]
+        created_item = self.ws.read_json("memory/evidence/todos/created-tasks.json")["entries"][0]
+        self.assertEqual("dispatched", queue_item["status"])
+        self.assertEqual("-foo", queue_item["title"])
+        self.assertEqual("-foo", created_item["title"])
 
     def test_adapter_forwards_due_deadline_labels_and_context_title(self):
         fake = self.prepare_dispatch_workspace()

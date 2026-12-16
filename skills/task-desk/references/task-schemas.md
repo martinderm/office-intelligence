@@ -661,10 +661,16 @@ abgewiesen):
   Adapter-only-Payload-Felder und werden **nie** als unbekannte Keys in
   persistierten v2-Einträgen gespeichert.
 - **Exakte 5-Zeilen-Attribution** im `description`-Argument (siehe §2), `Quelle`
-  ist `evidence_ref.anchor` plus optional `" " + context_title`.
+  ist `evidence_ref.anchor` plus optional `" " + context_title`. Die
+  Single-Line-Attributionsfelder `title`, `context_title`, `evidence_ref.anchor`,
+  `reason` und `source.id` (auch email-normalisiert) lehnen Kontrollzeichen/Newlines
+  (C0 `\x00-\x1f`, `\x7f`) ab; die Register-`title`-Validierung (Queue und Created)
+  erzwingt dasselbe, und `render_attribution` verifiziert defensiv exakt fünf Zeilen
+  (ansonsten fail-closed `AttributionError`).
 - **Exit/Envelope:** kanonischer JSON-Envelope `{action, success, state, message,
   data, error}` genau einzeilig via `--json`; Exit `0` Erfolg, `1` benannter
-  Blocker/Business-Fehler, `2` Argumentfehler (auch argparse-Fehler als Envelope).
+  Blocker/Business-Fehler, `2` Argumentfehler (auch argparse-Fehler als Envelope;
+  `--timeout-seconds <= 0` ist ein Argumentfehler mit Exit 2).
 
 ### 10.2 Todoist-Adapter-Grenze (`todoist-api`, extern und unverändert)
 
@@ -681,13 +687,28 @@ abgewiesen):
   [--project-id] [--section-id] [--priority INT] [--due-string|--due-date]
   [--due-lang] [--deadline-date] [--labels CSV] --json` liefert bei Erfolg
   `success: true`, `state: "created"`, `data.task.id`; Fehler enden non-zero mit
-  strukturiertem `error.code`. `update_task.py`/`close_task.py` existieren für
+  strukturiertem `error.code`. Task-Desk übergibt alle Adapterwerte in
+  argparse-sicherer `--option=value`-Form (`--content=...`, `--description=...`,
+  `--project-id=...`, `--section-id=...`, `--priority=...`, `--due-string=...`,
+  `--due-date=...`, `--due-lang=...`, `--deadline-date=...`, `--labels=...`,
+  unverändert `--json`), damit Werte mit führendem `-` nicht als Option
+  missdeutet werden. `update_task.py`/`close_task.py` existieren für
   Lifecycle-Referenzen und werden in Issue #191 von `task-desk` **nicht**
   aufgerufen. `--todoist-cache FILE` liest einen lokalen JSON-Snapshot
-  `{tasks?, projects?, sections?}` (Preflight/Reconcile; Cache hat Vorrang vor einem
-  Live-Adapter, kein Subprozess).
+  `{tasks, projects?, sections?}` (Preflight/Reconcile; Cache hat Vorrang vor einem
+  Live-Adapter, kein Subprozess). `tasks` ist **Pflicht** und muss ein Array von
+  Task-Objekten mit nichtleerer String-`id` sein; `projects`/`sections` sind
+  optional, müssen aber – wenn vorhanden – Arrays sein. Fehlt `tasks` oder ist es
+  kein Array (z. B. `{}` oder projects-only), stoppen Preflight und Reconcile
+  fail-closed (`TodoistCacheError`/`review_required`) vor jeder Planung und jedem
+  Write; vorhandene Register bleiben byte-gleich.
 - **Priority-Bridge:** `p1`→`4`, `p2`→`3`, `p3`→`2`, `p4`→`1` (Todoist 4 = höchste);
   nie `pN`-Strings an den Adapter.
+- **Reconcile-Write-Grenze:** `task_reconcile.py` schreibt `created-tasks.json` nur,
+  wenn tatsächlich Schließungen anstehen **und** beide Register nachweislich valide
+  v2-Register sind (Queue fehlend oder `legacy_read_only`/v1 verweigert den Write
+  fail-closed; fehlendes/v1 `created-tasks` bleibt read-only/Bericht). `--dry-run`
+  meldet/plant Schließungen nur, ohne Write und ohne Lock.
 - **Dispatch-Ausgang:** Timeout, non-zero Exit, malformed JSON, fehlende
   Erfolgs-/State-Felder, fehlende Task-ID oder Fehler beim Schreiben des
   `created`-Index nach bestätigter Erstellung führen zu `dispatch_unknown` (best

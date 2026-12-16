@@ -257,6 +257,14 @@ schreibt je Eintrag: `timestamp`, `envelope_id`, `message_id`, `subject`, `from`
   `WORKSPACE_LOCK_LEASE_ID`/`WORKSPACE_LOCK_CONVERSATION_ID`. `task_preflight.py`
   ist read-only und schreibt nichts (kein Lock nötig); `task_reconcile.py` braucht
   den Lock nur, wenn tatsächlich Änderungen geschrieben werden (`--dry-run` nicht).
+  Reconcile-Real-Writes verlangen beide Register als valide v2-Register (Queue
+  fehlend oder v1/`legacy_read_only` verweigert den Write fail-closed;
+  `--dry-run` meldet/plant nur). `--todoist-cache` erwartet einen lokalen
+  JSON-Snapshot `{tasks, projects?, sections?}` mit **Pflicht-`tasks`-Array**;
+  fehlende/ungültige `tasks` stoppen Preflight und Reconcile fail-closed vor jeder
+  Planung und jedem Write. Einzelne Attributionsfelder (`title`, `context_title`,
+  `evidence_ref.anchor`, `reason`, `source.id`) sowie Register-`title` lehnen
+  Kontrollzeichen/Newlines ab; die Attribution prüft exakt fünf Zeilen.
 - Dieses Bundle enthält **keine** Runtime-Dateien; alle Register liegen im
   konsumierenden Workspace.
 

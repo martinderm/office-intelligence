@@ -116,6 +116,17 @@ class ArgumentParser(argparse.ArgumentParser):
         raise ArgumentParseError(message)
 
 
+def positive_timeout_seconds(value: str) -> int:
+    """Argparse type validator: --timeout-seconds must be a positive integer."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise argparse.ArgumentTypeError(f"invalid int value: {value!r}") from exc
+    if parsed <= 0:
+        raise argparse.ArgumentTypeError("--timeout-seconds must be positive")
+    return parsed
+
+
 class TaskDeskError(Exception):
     """Business/validation failure surfaced as a canonical failure envelope."""
 
@@ -295,9 +306,24 @@ def normalize_email_id(raw: str) -> str:
     return value.lower()
 
 
+def _has_control_chars(value: str) -> bool:
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
+def _reject_control_chars(
+    value: str, field: str, *, error_type: str = "ValidationError"
+) -> None:
+    if _has_control_chars(value):
+        raise TaskDeskError(
+            f"{field} must not contain control characters or newlines",
+            error_type=error_type,
+        )
+
+
 def _require_nonempty_str(value: Any, field: str) -> str:
     if not isinstance(value, str):
         raise TaskDeskError(f"{field} must be a string", error_type="ValidationError")
+    _reject_control_chars(value, field)
     trimmed = value.strip()
     if not trimmed:
         raise TaskDeskError(
@@ -323,12 +349,14 @@ def _validate_source(raw: Any, *, allow_normalize: bool) -> dict[str, str]:
     raw_id = raw["id"]
     if not isinstance(raw_id, str):
         raise TaskDeskError("source.id must be a string", error_type="ValidationError")
+    _reject_control_chars(raw_id, "source.id")
     if source_type == "email":
         normalized = normalize_email_id(raw_id)
         if not normalized:
             raise TaskDeskError(
                 "source.id must be non-empty", error_type="ValidationError"
             )
+        _reject_control_chars(normalized, "source.id")
         if not allow_normalize and raw_id != normalized:
             raise TaskDeskError(
                 "source.id must be a normalized email message id",
@@ -431,6 +459,7 @@ def _validate_evidence_ref(raw: Any, workspace: Path | None) -> dict[str, str]:
             "evidence_ref.anchor must be a non-empty string",
             error_type="ValidationError",
         )
+    _reject_control_chars(anchor_value, "evidence_ref.anchor")
     if workspace is not None:
         workspace_root = Path(workspace).resolve()
         candidate = workspace_root.joinpath(*parts)
@@ -614,6 +643,9 @@ def _validate_queue_entry(entry: Any, workspace: Path) -> None:
             "review-queue title must be a non-empty trimmed string",
             error_type="RegisterValidationError",
         )
+    _reject_control_chars(
+        title, "review-queue title", error_type="RegisterValidationError"
+    )
     _validate_evidence_ref(entry["evidence_ref"], workspace)
     if "context" in entry:
         _validate_context(entry["context"], strict=True)
@@ -628,6 +660,9 @@ def _validate_queue_entry(entry: Any, workspace: Path) -> None:
                 "review-queue reason must be a non-empty trimmed string",
                 error_type="RegisterValidationError",
             )
+        _reject_control_chars(
+            reason, "review-queue reason", error_type="RegisterValidationError"
+        )
     if "updated_at" in entry and not is_rfc3339_z(entry["updated_at"]):
         raise TaskDeskError(
             "review-queue updated_at must be UTC RFC3339 with Z",
@@ -700,6 +735,9 @@ def _validate_created_entry(entry: Any, workspace: Path) -> None:
             "created-tasks title must be a non-empty trimmed string",
             error_type="RegisterValidationError",
         )
+    _reject_control_chars(
+        title, "created-tasks title", error_type="RegisterValidationError"
+    )
     _validate_evidence_ref(entry["evidence_ref"], workspace)
     _validate_external_ref(entry["external_ref"])
     if "context" in entry:
@@ -1088,15 +1126,26 @@ def load_cache_document(cache_path: str | os.PathLike[str]) -> dict[str, Any]:
             error_type="TodoistCacheError",
             state="review_required",
         )
-    for key in ("tasks", "projects", "sections"):
+    if "tasks" not in document:
+        raise TaskDeskError(
+            "todoist cache must contain a tasks array",
+            error_type="TodoistCacheError",
+            state="review_required",
+        )
+    if not isinstance(document["tasks"], list):
+        raise TaskDeskError(
+            "todoist cache tasks must be an array",
+            error_type="TodoistCacheError",
+            state="review_required",
+        )
+    for key in ("projects", "sections"):
         if key in document and not isinstance(document[key], list):
             raise TaskDeskError(
                 f"todoist cache {key} must be an array",
                 error_type="TodoistCacheError",
                 state="review_required",
             )
-    if "tasks" in document:
-        _validate_todoist_tasks(document["tasks"])
+    _validate_todoist_tasks(document["tasks"])
     return document
 
 
@@ -1263,29 +1312,46 @@ def render_attribution(decision: dict[str, Any], action_id: str) -> str:
         f"action_id: {action_id}",
         f"source.type: {decision['source']['type']}",
     ]
-    return "\n".join(lines)
+    for line in lines:
+        if _has_control_chars(line):
+            raise TaskDeskError(
+                "attribution fields must not contain control characters or newlines",
+                error_type="AttributionError",
+                state="review_required",
+            )
+    attribution = "\n".join(lines)
+    if len(attribution.split("\n")) != 5 or len(attribution.splitlines()) != 5:
+        raise TaskDeskError(
+            "attribution must render exactly five lines",
+            error_type="AttributionError",
+            state="review_required",
+        )
+    return attribution
 
 
 def build_create_task_arguments(
     decision: dict[str, Any], action_id: str, description: str
 ) -> list[str]:
-    arguments = ["--content", decision["title"], "--description", description]
+    arguments = [
+        f"--content={decision['title']}",
+        f"--description={description}",
+    ]
     if "project_id" in decision:
-        arguments += ["--project-id", decision["project_id"]]
+        arguments.append(f"--project-id={decision['project_id']}")
     if "section_id" in decision:
-        arguments += ["--section-id", decision["section_id"]]
+        arguments.append(f"--section-id={decision['section_id']}")
     if "priority" in decision:
-        arguments += ["--priority", PRIORITY_TO_TODOIST[decision["priority"]]]
+        arguments.append(f"--priority={PRIORITY_TO_TODOIST[decision['priority']]}")
     if "due_string" in decision:
-        arguments += ["--due-string", decision["due_string"]]
+        arguments.append(f"--due-string={decision['due_string']}")
     elif "due_date" in decision and decision["due_date"] is not None:
-        arguments += ["--due-date", decision["due_date"]]
+        arguments.append(f"--due-date={decision['due_date']}")
     if "due_lang" in decision:
-        arguments += ["--due-lang", decision["due_lang"]]
+        arguments.append(f"--due-lang={decision['due_lang']}")
     if "deadline_date" in decision:
-        arguments += ["--deadline-date", decision["deadline_date"]]
+        arguments.append(f"--deadline-date={decision['deadline_date']}")
     if decision.get("labels"):
-        arguments += ["--labels", ",".join(decision["labels"])]
+        arguments.append(f"--labels={','.join(decision['labels'])}")
     arguments.append("--json")
     return arguments
 
@@ -1926,7 +1992,7 @@ def preflight_collect(
 
     if todoist_cache:
         cache_document = load_cache_document(todoist_cache)
-        open_tasks_raw = _validate_todoist_tasks(cache_document.get("tasks", []))
+        open_tasks_raw = _validate_todoist_tasks(cache_document["tasks"])
     else:
         scripts_dir = resolve_adapter_scripts_dir(workspace, todoist_scripts_dir)
         open_tasks_raw = run_list_tasks(
@@ -2202,7 +2268,7 @@ def reconcile_registers(
 
     if todoist_cache:
         cache_document = load_cache_document(todoist_cache)
-        tasks = _validate_todoist_tasks(cache_document.get("tasks", []))
+        tasks = _validate_todoist_tasks(cache_document["tasks"])
         projects_available = isinstance(cache_document.get("projects"), list)
         remote_projects = cache_document.get("projects") if projects_available else None
         sections_available = isinstance(cache_document.get("sections"), list)

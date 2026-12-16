@@ -15,7 +15,7 @@ def build_parser() -> core.ArgumentParser:
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--todoist-cache")
     parser.add_argument("--todoist-scripts-dir")
-    parser.add_argument("--timeout-seconds", type=int, default=60)
+    parser.add_argument("--timeout-seconds", type=core.positive_timeout_seconds, default=60)
     parser.add_argument("--dossier-handoff")
     parser.add_argument("--mail-envelope", action="append", default=[])
     parser.add_argument("--meeting-summary", action="append", default=[])
@@ -25,10 +25,6 @@ def build_parser() -> core.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> dict:
-    if args.timeout_seconds <= 0:
-        raise core.TaskDeskError(
-            "--timeout-seconds must be positive", error_type="ArgumentError", state="argument_error"
-        )
     dossier_handoffs: list[str] = []
     if args.dossier_handoff:
         dossier_handoffs.append(args.dossier_handoff)

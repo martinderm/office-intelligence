@@ -117,6 +117,22 @@ class PreflightCliTests(TaskDeskTestCase):
         self.assertIn("project-beta", contexts["task-d"])
         self.assertIn("section-9", contexts["task-d"])
 
+    def test_cache_without_tasks_array_fails_closed_read_only(self):
+        ws = self.make_workspace("preflight-cache-no-tasks")
+        ws.seed_routing()
+        ws.write_json("memory/evidence/todos/review-queue.json", v2_queue())
+        ws.write_json("memory/evidence/todos/created-tasks.json", v2_created())
+        for index, document in enumerate(
+            ({}, {"projects": []}, {"sections": []}, {"tasks": "not-a-list"}, {"tasks": None})
+        ):
+            with self.subTest(cache=document):
+                cache = ws.write_fixture_json(f"cache-no-tasks-{index}.json", document)
+                snapshot = ws.snapshot()
+                rc, envelope = self.preflight_run(ws, cache=cache)
+                assert_rejected(self, rc, envelope)
+                self.assertEqual(snapshot, ws.snapshot())
+                self.assertIn("tasks", json.dumps(envelope).lower())
+
     def test_live_adapter_arguments_cache_shortcut_and_failures(self):
         ws, cache = self.prepare_preflight_workspace(
             cache=cache_document(tasks=[todoist_task("task-cache-1")])

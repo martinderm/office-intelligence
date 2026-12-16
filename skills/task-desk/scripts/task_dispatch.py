@@ -16,7 +16,7 @@ def build_parser() -> core.ArgumentParser:
     parser.add_argument("--workspace", required=True)
     parser.add_argument("--record-file", required=True)
     parser.add_argument("--todoist-scripts-dir")
-    parser.add_argument("--timeout-seconds", type=int, default=60)
+    parser.add_argument("--timeout-seconds", type=core.positive_timeout_seconds, default=60)
     parser.add_argument("--workspace-lock-root")
     parser.add_argument("--lease-id")
     parser.add_argument("--conversation-id")
@@ -27,10 +27,6 @@ def build_parser() -> core.ArgumentParser:
 
 
 def _run(args: argparse.Namespace) -> dict:
-    if args.timeout_seconds <= 0:
-        raise core.TaskDeskError(
-            "--timeout-seconds must be positive", error_type="ArgumentError", state="argument_error"
-        )
     lease_id = args.lease_id or os.environ.get("WORKSPACE_LOCK_LEASE_ID") or None
     conversation_id = (
         args.conversation_id or os.environ.get("WORKSPACE_LOCK_CONVERSATION_ID") or None

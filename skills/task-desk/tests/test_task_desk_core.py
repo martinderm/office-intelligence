@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 import unittest
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from task_desk_test_support import (
     NOW_DEFAULT,
     PREFLIGHT,
     RECONCILE,
+    SCRIPTS,
     SOURCE_EMAIL,
     TITLE,
     TaskDeskTestCase,
@@ -33,6 +35,9 @@ from task_desk_test_support import (
     without,
 )
 
+sys.path.insert(0, str(SCRIPTS))
+import task_desk_core  # noqa: E402
+
 
 class CoreCliContractTests(TaskDeskTestCase):
     def test_argument_errors_exit_2_with_canonical_envelope(self):
@@ -45,6 +50,160 @@ class CoreCliContractTests(TaskDeskTestCase):
                 rc, envelope = self.run_cli(script, "--definitely-unknown")
                 self.assertEqual(2, rc, envelope)
                 self.assertFalse(envelope["success"])
+
+    def test_nonpositive_timeout_seconds_is_argument_error_exit_2(self):
+        pre_ws, cache = self.prepare_preflight_workspace(self.make_workspace("timeout-pre"))
+        dispatch_ws = self.make_workspace("timeout-dispatch")
+        self.prepare_dispatch_workspace(dispatch_ws)
+        record = self.decision_file(dispatch_ws, decision())
+        reconcile_ws = self.make_workspace("timeout-reconcile")
+        self.prepare_reconcile_workspace(reconcile_ws, lock=False)
+        cases = [
+            (
+                "task_preflight",
+                PREFLIGHT,
+                ["--workspace", pre_ws.root, "--todoist-cache", cache],
+            ),
+            (
+                "task_dispatch",
+                DISPATCH,
+                ["--workspace", dispatch_ws.root, "--record-file", record],
+            ),
+            (
+                "task_reconcile",
+                RECONCILE,
+                ["--workspace", reconcile_ws.root],
+            ),
+        ]
+        for value in ("0", "-1"):
+            for label, script, base_args in cases:
+                with self.subTest(script=label, value=value):
+                    rc, envelope = self.run_cli(
+                        script, *base_args, "--timeout-seconds", value
+                    )
+                    self.assertEqual(2, rc, envelope)
+                    self.assertFalse(envelope["success"])
+                    self.assertEqual("argument_error", envelope["state"])
+                    self.assertEqual("ArgumentError", envelope["error"]["type"])
+                    self.assertIn("timeout", envelope["message"].lower())
+
+    def test_control_characters_rejected_in_decision_fields(self):
+        cases = [
+            ("title_newline", {"title": "Zeile eins\nZeile zwei"}),
+            ("title_cr", {"title": "Zeile\rZeile"}),
+            ("title_tab", {"title": "Zeile\tTab"}),
+            ("title_nul", {"title": "Zeile\x00Null"}),
+            ("title_del", {"title": "Zeile\x7fDel"}),
+            (
+                "context_title_newline",
+                {"context_title": "Kontext\nAktion: injected"},
+            ),
+            (
+                "anchor_newline",
+                {
+                    "evidence_ref": {
+                        "file": EVIDENCE_REL,
+                        "anchor": "mail_message_id:a1b2c3d4e5@example.org\nAktion: injected",
+                    }
+                },
+            ),
+            (
+                "anchor_control",
+                {
+                    "evidence_ref": {
+                        "file": EVIDENCE_REL,
+                        "anchor": "anchor\x1f",
+                    }
+                },
+            ),
+            (
+                "source_email_newline",
+                {"source": {"type": "email", "id": "  <a1b2c3d4e5@example.org\n> "}},
+            ),
+            (
+                "source_meeting_control",
+                {"source": {"type": "meeting", "id": "meeting\x07"}},
+            ),
+            ("reason_newline", {"reason": "Begründung\nZeile zwei"}),
+        ]
+        for index, (label, overrides) in enumerate(cases):
+            with self.subTest(case=label):
+                ws = self.make_workspace(f"control-{index}")
+                fake = self.prepare_dispatch_workspace(ws)
+                snapshot = ws.snapshot()
+                record = decision(**overrides)
+                record_file = self.decision_file(ws, record, f"control-{index}.json")
+                rc, envelope = self.dispatch_run(ws, record_file, fake)
+                assert_rejected(self, rc, envelope)
+                self.assertEqual(0, fake.call_count("create_task"))
+                self.assertEqual(snapshot, ws.snapshot())
+
+    def test_register_titles_reject_control_characters_preserving_bytes(self):
+        ws = self.make_workspace("control-registers")
+        ws.seed_routing()
+        ws.seed_evidence()
+        cache = ws.write_fixture_json("cache.json", cache_document(tasks=[]))
+        valid_queue_bytes = json.dumps(v2_queue()).encode("utf-8")
+        valid_created_bytes = json.dumps(v2_created()).encode("utf-8")
+        bad_titles = (
+            "Titel\nAktion: injected",
+            "Titel\rZeile",
+            "Titel\tTab",
+            "Titel\x00Null",
+            "Titel\x7fDel",
+        )
+        for register in ("review-queue", "created-tasks"):
+            for bad_title in bad_titles:
+                with self.subTest(register=register, title=bad_title):
+                    if register == "review-queue":
+                        queue_bytes = json.dumps(
+                            v2_queue([queue_entry(title=bad_title)])
+                        ).encode("utf-8")
+                        created_bytes = valid_created_bytes
+                    else:
+                        queue_bytes = valid_queue_bytes
+                        created_bytes = json.dumps(
+                            v2_created([created_entry(title=bad_title)])
+                        ).encode("utf-8")
+                    ws.write_bytes("memory/evidence/todos/review-queue.json", queue_bytes)
+                    ws.write_bytes(
+                        "memory/evidence/todos/created-tasks.json", created_bytes
+                    )
+                    rc, envelope = self.preflight_run(ws, cache=cache)
+                    assert_rejected(self, rc, envelope)
+                    self.assertEqual(
+                        queue_bytes,
+                        ws.read_bytes("memory/evidence/todos/review-queue.json"),
+                    )
+                    self.assertEqual(
+                        created_bytes,
+                        ws.read_bytes("memory/evidence/todos/created-tasks.json"),
+                    )
+
+    def test_render_attribution_enforces_exactly_five_lines(self):
+        valid = {
+            "title": "Titel",
+            "source": {"type": "email", "id": "a@example.org"},
+            "evidence_ref": {"file": EVIDENCE_REL, "anchor": "mail_message_id:a"},
+            "context_title": "Kontext",
+        }
+        rendered = task_desk_core.render_attribution(valid, ACTION_A)
+        self.assertEqual(5, len(rendered.split("\n")))
+        mutations = [
+            ("title_newline", lambda d: d.update(title="Titel\nAktion: injected")),
+            ("anchor_cr", lambda d: d["evidence_ref"].update(anchor="anchor\rx")),
+            (
+                "source_newline",
+                lambda d: d["source"].update(id="a@example.org\nx"),
+            ),
+            ("context_title_control", lambda d: d.update(context_title="Kontext\x1f")),
+        ]
+        for label, mutate in mutations:
+            with self.subTest(case=label):
+                decision_copy = copy.deepcopy(valid)
+                mutate(decision_copy)
+                with self.assertRaises(task_desk_core.TaskDeskError):
+                    task_desk_core.render_attribution(decision_copy, ACTION_A)
 
     def test_success_and_blocker_envelopes_exact_keys_and_exit_codes(self):
         ws, cache = self.prepare_preflight_workspace(self.make_workspace("pre"))

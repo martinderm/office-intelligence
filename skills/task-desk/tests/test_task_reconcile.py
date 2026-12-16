@@ -343,6 +343,39 @@ class ReconcileCliTests(TaskDeskTestCase):
         self.assertIn("unavailable", json.dumps(projects).lower())
         self.assertNotIn("p-keep", json.dumps(projects.get("missing", [])))
 
+    def test_cache_without_tasks_array_fails_closed_preserving_bytes(self):
+        entries = [
+            created_entry(
+                action_id=ACTION_A,
+                external_ref={"adapter": "todoist", "task_id": "task-gone"},
+            )
+        ]
+        ws, _ = self.prepare_reconcile_workspace(
+            self.make_workspace("reconcile-cache-no-tasks"),
+            created_entries=entries,
+            lock=True,
+        )
+        created_before = ws.read_bytes("memory/evidence/todos/created-tasks.json")
+        queue_before = ws.read_bytes("memory/evidence/todos/review-queue.json")
+        for index, document in enumerate(
+            ({}, {"projects": []}, {"sections": []}, {"tasks": "not-a-list"}, {"tasks": None})
+        ):
+            with self.subTest(cache=document):
+                cache = ws.write_fixture_json(f"cache-no-tasks-{index}.json", document)
+                snapshot = ws.snapshot()
+                rc, envelope = self.reconcile_run(ws, cache=cache)
+                assert_rejected(self, rc, envelope)
+                self.assertEqual(
+                    created_before,
+                    ws.read_bytes("memory/evidence/todos/created-tasks.json"),
+                )
+                self.assertEqual(
+                    queue_before,
+                    ws.read_bytes("memory/evidence/todos/review-queue.json"),
+                )
+                self.assertEqual(snapshot, ws.snapshot())
+                self.assertIn("tasks", json.dumps(envelope).lower())
+
     def test_live_adapter_failure_and_malformed_cache_fail_closed_without_writes(self):
         entries = [created_entry(action_id=ACTION_A, external_ref={"adapter": "todoist", "task_id": "task-gone"})]
         matching_queue = v2_queue(
