@@ -322,6 +322,26 @@ class ProfileInvariantTests(unittest.TestCase):
         self.assertLess(account_index, subcommand_index, "global -a must precede the subcommand")
 
 
+class V3ImapRawMappingTests(unittest.TestCase):
+    """Bounded imap raw/store translation keeps the v3 global account placement."""
+
+    def test_imap_raw_capability_probe_builds_a_bounded_v3_command(self) -> None:
+        transport = V3MailboxTransport()
+        with patched_himalaya(transport) as (_module, _config, _executable):
+            argv = himalaya.build_himalaya_command(["imap", "raw", "CAPABILITY"], "demo")
+        assert_v3_command(self, argv, ["imap", "raw", "CAPABILITY"])
+        self.assertEqual("demo", argv[argv.index("-a") + 1])
+        self.assertEqual([], transport.mailbox_calls, "translation must not start a mailbox command")
+
+    def test_imap_expunge_is_still_refused_before_any_command(self) -> None:
+        transport = V3MailboxTransport()
+        with patched_himalaya(transport):
+            with self.assertRaises(himalaya.HimalayaInvocationError) as raised:
+                himalaya.build_himalaya_command(["imap", "expunge", "Drafts"], "demo")
+        self.assertEqual("himalaya_expunge_unsupported", raised.exception.reason_code)
+        self.assertEqual([], transport.mailbox_calls)
+
+
 class BackendTypeResolutionTests(unittest.TestCase):
     """The Gmail/JMAP move guard reads the backend of the selected account.
 

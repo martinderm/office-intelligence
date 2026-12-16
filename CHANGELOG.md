@@ -67,6 +67,171 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
   API-v1-`due_string`-Fix, Nutzung von `update`/`close`, `--all`/`--compact` und
   fehlende Section-Listings sind ausdrücklich Follow-up außerhalb dieses PRs.
 
+### 2026-12-16 - Mail-Desk: v3 UIDPLUS-ID-selektives Draft-Löschen (Issue #184 Option a)
+
+#### Added
+
+- **UIDPLUS-Capability & begrenzte v3-Expunge-Pfade:** `core/himalaya.py`
+  probe und cached die Serverfähigkeit pro aufgelöster Installation/Profil/
+  Config/Account über das explizite, begrenzte `imap raw CAPABILITY` und
+  akzeptiert nur eine exakte Serverantwort mit dem Token `UIDPLUS`. Fehlt sie
+  oder schlägt die Probe fehl, brechen `delete_draft` und `replace_draft` vor
+  jedem Write mit `expunge_uidplus_unsupported` ab.
+- **ID-selektives Löschen:** `delete_draft` listet vorab (Ziel vorhanden, kein
+  fremdes `\Deleted`), setzt per genau einem begrenzten `imap store`
+  (`+FLAGS.SILENT`/`(\Deleted)`) nur die Ziel-UID, verifiziert post-store nur
+  die Zielmarkierung, führt ein begrenztes `imap raw`-Skript
+  `SELECT "<folder>"` + `UID EXPUNGE <uid-set>` aus und prüft post-expunge Ziel
+  weg/alle anderen intakt. Jede Abweichung stoppt ohne weiteren Write mit
+  `expunge_selection_failed`. Die Antwort trägt `expunge_mode="uidplus"`,
+  `uidplus`, `flagged_uids` und `expunged_uids`; `replace_draft` prüft die
+  Capability vor dem Ersatz-APPEND und nutzt nach verifiziertem APPEND denselben
+  selektiven Löschpfad.
+- **Übersetzungsgrenze:** `core/himalaya_profile.py::translate_v3_arguments`
+  akzeptiert nur `imap raw CAPABILITY`, das exakte
+  `SELECT "<folder>"`+`UID EXPUNGE <uid-set>`-Skript und `imap store` mit
+  expliziter Ordnerangabe, `+FLAGS.SILENT`/`(\Deleted)` und numerischen UIDs;
+  `imap expunge`/`folder expunge`/andere `imap`-Formen werden fail-closed
+  abgewiesen (`himalaya_expunge_unsupported`/`himalaya_command_unsupported`).
+  Kein `message delete`, kein Move-to-Trash, kein mailbox-weites Expunge.
+- Synchronisiert: `references/drafts-and-attachments.md`,
+  `references/backends/himalaya.md`, `references/cli-operations.md`,
+  `SKILL.md`, L1-/L2-System-Map (`README`, `processes`, `effects`, `objects`).
+
+### 2026-12-16 - Mail-Desk: Draft-Pfad Reply/Forward, MIME-Compiler, Dry-Run, Liste & Idempotenz (Issue #100)
+
+#### Added
+
+- **Gemeinsamer MIME-Compiler:** `skills/mail-desk/scripts/core/mime.py::build_message`
+  für `save_draft`/`save_reply_draft`/`save_forward_draft`; `Message-ID`,
+  `In-Reply-To` und `References` werden exakt als ASCII-Literale geschrieben
+  (niemals RFC 2047, exakte Schreibweise/`<...>`), References dedupliziert und
+  die Quell-/Antwort-ID nur bei Fehlen ergänzt; Nicht-ASCII-Betreff und
+  Anzeigenamen werden RFC 2047 kodiert; der bisherige
+  `build_draft_message`-Output bleibt byte-identisch.
+- **Antwort-/Weiterleitungsentwürfe:** `save-reply-draft`/`save_reply_draft`
+  leiten To/Cc/Betreff (`Re:`/`AW:`), `In-Reply-To` und `References` aus
+  `<folder>/<envelope-id>` ab und hängen einen deterministischen Originalblock
+  unter den neuen Text; `save-forward-draft`/`save_forward_draft` nutzen den
+  Block `Weitergeleitete Nachricht` ohne Threading-Header; Anhänge werden per
+  SHA-256 zurückgelesen. `save-draft` unterstützt `--cc`, `--bcc`,
+  `--in-reply-to`, `--references`, gebundenes Account-`From`,
+  `--allow-unthreaded` und `--idempotency-key`.
+- **Guards/Idempotenz:** `Re:`/`AW:`-Betreff ohne Threading-Header bricht
+  fail-closed mit `draft_unthreaded_reply_refused` ab (Override setzt
+  `unthreaded_override`); Idempotenzschlüssel im Draft-Journal liefern
+  verifizierte Retries ohne zweiten APPEND und stoppen bei Konflikt/unverifiziertem
+  Zustand mit `draft_idempotency_conflict`/`draft_idempotency_state_ambiguous`.
+- **Read-only & Lookup:** `validate-raw-draft --eml` ist ein reiner Dry-run ohne
+  Mailbox-/Journal-Write; `list-drafts` listet Drafts inklusive
+  Anhang-Inventar (Dateiname, MIME-Typ, SHA-256) read-only.
+  `find_envelopes_by_message_id` beendet unvollständige v1-Listungen sofort ohne
+  Header-Reads und nutzt unter v3 die strukturierte Suche
+  `envelope search mid:<normalized>` (fail-closed) auch in
+  `verify_in_target_folder`; der v3-Read bewahrt `raw_message_id` exakt neben
+  normalisierter `message_id`.
+- Synchronisiert: `skills/mail-desk/SKILL.md`,
+  `skills/mail-desk/references/drafts-and-attachments.md`,
+  `skills/mail-desk/references/cli-operations.md`, L1-/L2-System-Map
+  (`README`, `processes`, `effects`, `objects`); Regressionen in
+  `skills/mail-desk/tests/test_issue100_draft_path.py`.
+
+### 2026-12-16 - Meeting-Desk: Python-Automatisierung & Orchestrierung (Issue #190)
+
+#### Added
+
+- **CLI-Subcommands im Meeting-Writer:** `ingest_meeting.py --publish-summary
+  --meeting-id <id> --summary <datei> --workspace <ws> [--reviewed]
+  [--dry-run|--apply] --json` und `--retitle --meeting-id <id> --title "<titel>"
+  --workspace <ws> [--dry-run|--apply] --json` delegieren an die bestehenden
+  Seams `publish_registered_summary`/`retitle_registered_meeting`. Plan/Dry-run
+  ist der Default (ohne Lease, keine Mutation); `--apply` verlangt eine eigene
+  aktive Workspace-Lock-Lease; jeder Aufruf liefert genau einen kanonischen
+  Sechs-Feld-Envelope mit Exit 0/2/3. `--summary` wird als komplette Datei inkl.
+  Frontmatter streng (UTF-8, reguläre Datei, ≤ 4 MiB, Steuergrenzen) vor
+  Planung/Mutation validiert. `--capabilities` bleibt read-only mit unveränderten
+  Action-Namen.
+- **Deterministischer Collect/Apply-Loop:** Neu `skills/meeting-desk/scripts/
+  meeting_preflight.py` (read-only, keine Lease/Netzwerkaufrufe,
+  `meeting-preflight/1`) liefert Registry-Vergleich, kompaktes Arbeitspaket
+  (gestempelte Utterances, `summary_md2`, Speaker-Labels/-Vorschlag), begrenzte
+  Entity-Kandidaten, strukturierten EVID-Kontext (`entries` für den Tag,
+  `month_entries` für den Monat mit `evid_id`/`journal`/`date`/`title`/
+  `meeting_id`, `next_evid_id` oder `null` bei voller Sequenz) und normalisierte
+  offene Tasks. Neu `skills/meeting-desk/scripts/finalize_meeting.py` (`meeting-finalize/1`)
+  führt Plan/Apply für Korrekturvalidierung, Builder+Check mit echten
+  `corrections_count`/`unklar_count`, optionalen Summary-Publish (`--reviewed`)
+  und optionalen EVID-Block-Render/atomaren Append ins kanonische Monats-Journal
+  aus (kanonischer `summary_path`, Topic-vor-Projekt, `--journal` für ungemappte
+  Meetings; Journal exakt `<YYYY-MM>.md` des Meeting-Monats und kein
+  registrierter Artefakt-/Ownership-Pfad; Default-EVID-Rerun idempotent über
+  `Quelle`-`meeting_id` bzw. Konflikt-Rejection, explizite ID über alle
+  Tagesjournale geprüft, nächste freie Sequenz journalübergreifend).
+- **Regressionen:** `test_issue190_ingest_cli.py` (19), `test_issue190_builder_check.py`
+  (12), `test_issue190_preflight.py` (7), `test_issue190_finalize.py` (19); die
+  meeting-desk-Suite umfasst nun 244 Testmethoden in 6 Modulen.
+
+#### Changed
+
+- **Review-Abschluss im Summary-Seam:** `publish_registered_summary(...,
+  reviewed=True)`/`--publish-summary --reviewed` setzt bei erfolgreichem Apply
+  `content_status: "curated"`, `review_recommended: false` und entfernt das
+  `content-changed`-Token aus `review_reason` (übrige Tokens behalten ihre
+  Reihenfolge; additive Statuswerte, Legacy-Werte bleiben erhalten). Bei
+  byte-identischer Summary wird nur die Register-Transition angewandt (kein
+  Summary-Rewrite, Ownership unverändert). Ohne `--reviewed` bleibt es
+  `provisional`/reviewpflichtig; unveränderter Reingest/Retitle erhalten
+  `curated`, geänderter generierter Inhalt fällt zurück.
+- **Builder-`--check` und `--meeting-id`-Auflösung:** `--check` ohne
+  `--meeting-id` liest die Meeting-ID aus dem führenden `--out`-Frontmatter
+  (`meeting_id:` JSON-String) oder bricht fail-closed mit Exit 2 ab — kein
+  Dateinamen-Stamm-Fallback mehr. Reines `--check` läuft ohne `--workspace`
+  (Workspace-Wurzel aus dem kanonischen Zonensegment des `--raw`-Pfads, sonst
+  Exit 2); Build und `--init-template` verlangen weiterhin `--workspace`. Mit
+  `--workspace` + `--meeting-id` werden ausgelassene Pfade/Metadaten aus dem
+  eindeutigen `meetings.json`-Eintrag aufgelöst (`--raw`, `--out`, `--title`,
+  `--date`, `--date-string`, `--corrections` Default `<stem>.corrections.json`);
+  explizite Optionen gewinnen, Fehlfälle sind fail-closed (Exit 2).
+- **Dokumentation/System Maps:** `skills/meeting-desk/SKILL.md`,
+  `scripts/README.md`, `references/data-model.md`, `references/meeting-workflow.md`
+  sowie L2- und L1-System-Map mit frischen Metriken (21 Dateien, 244 Tests in
+  6 Modulen) synchronisiert.
+
+#### Fixed
+
+- **Wiederholte `content-changed`-Tokens:** `review_reason` wird auf jedem
+  Anhängepfad tokenweise dedupliziert (Semikolon-getrennte Tokens, erste
+  Occurrence-Reihenfolge, andere Tokens unangetastet); Entfernen erhält die
+  Reihenfolge der übrigen Tokens.
+- **Doku-Korrektur:** Veraltete „kein CLI-Flag"-Aussagen zu
+  `publish_registered_summary`/`retitle_registered_meeting` durch die neuen
+  CLI-Verträge ersetzt und Review-Status-/EVID-Regeln präzisiert.
+- **EVID-Idempotenz/Journal-Schutz im Finalize:** Default-IDs finden einen
+  vorhandenen Block derselben stabilen `meeting_id` in der `Quelle`-Zeile über
+  alle Monatsjournale (identisch = No-op mit bestehender ID/Journal, abweichend =
+  Exit 2); explizite `--evid-id` wird über alle Tagesjournale auf Duplikate/
+  Konflikte geprüft, die nächste freie Sequenz vermeidet alle Tages-IDs. Das
+  Journal muss `memory/evidence/.../<YYYY-MM>.md` des Meeting-Monats sein und
+  darf weder registrierter Artefaktpfad noch im Ownership-Record stehen.
+- **Modus-irrelevante Flags:** `ingest_meeting.py` weist `--publish-summary`
+  fremde Optionen (`--title`, `--transcript`, `--raw`, `--date`, …) und
+  `--retitle` fremde Optionen (`--reviewed`, `--summary`, …) mit Exit 2 vor
+  jeder Planung/Mutation ab; `finalize_meeting.py` verlangt `--summary` für
+  `--reviewed` und `--evid-input` für `--evid-id`/`--journal`.
+- **Builder-Auflösung/Prüfung:** Die Register-Auflösung greift nur bei
+  mindestens einer fehlenden Pfadoption (`--raw`/`--corrections`/`--out`; alle
+  drei explizit = Legacy-Explizitmodus mit leeren Metadaten), Alias-Treffer
+  normalisieren auf die stabile `meeting_id`, und der `--out`-Frontmatter-Read
+  ist containment-geprüft sowie auf reguläre, linkfreie Dateien ≤ 4 MiB begrenzt.
+- **Preflight-EVID-Kontext:** `meeting_preflight.py` liefert strukturierte
+  `entries` (Tag) und `month_entries` (Monat) mit `evid_id`/`journal`/`date`/
+  `title`/`meeting_id` sowie `next_evid_id: null` bei ausgeschöpfter 01..99
+  Sequenz (nie `100`).
+- **Ingest-Zeitnormalisierung:** Die nicht angeforderte `_same_utc_instant`-
+  Sonderbehandlung in `_project_entry` wurde rückgängig gemacht; `dateString`
+  folgt wieder strikt dem normalisierten `start.utc`, und der Test-Seed nutzt
+  die Writer-Normalisierung statt einer Produktions-Sonderbehandlung.
+
 ### 2026-12-02 - Mail-Desk: Batch-Artefakte, Sync-Replay-Zähler und HTML-Preview (Issue #172)
 
 #### Fixed

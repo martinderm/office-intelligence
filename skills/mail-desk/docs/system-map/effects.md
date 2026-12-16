@@ -189,10 +189,16 @@ Der Mail-Desk repariert Diskrepanzen **niemals still oder automatisch**:
   ein reguläres Handle mit Identitäts-/Wachstumsprüfung) begrenzt nicht die vorgelagerte
   Backend-Übertragung oder Plattengröße. Bei Replace (auch bei ausgelassener Anhangsliste) erst nach
   verifizierter neuer Mail `flag add deleted` + `folder expunge` auf die per Message-ID neu aufgelöste
-  alte Envelope. Unter dem aufgelösten v3-Profil startet statt `message save` das übersetzte
+  alte Envelope (v1). Unter dem aufgelösten v3-Profil startet statt `message save` das übersetzte
   `message add --mailbox <f> --flag draft` (ohne `-o plain`/`--json`), wobei der v1-CRLF-
-  Kompensator vor dem Child byte-exakt entfernt wird; der Replace bricht dort vor jedem
-  Write mit `himalaya_expunge_unsupported` ab. Kein SMTP, kein `message send`.
+  Kompensator vor dem Child byte-exakt entfernt wird. v3 verlangt vor jedem Ersatz-APPEND eine
+  explizite, gecachte `imap raw CAPABILITY`-Probe mit **UIDPLUS**; ohne Capability bricht der
+  Replace mit `expunge_uidplus_unsupported` ab und startet keinen Write. Mit UIDPLUS wird die
+  alte Ziel-Envelope nach verifiziertem APPEND über den selektiven Pfad gelöscht: Preflight-/
+  Post-Store-/Post-Expunge-Listings, genau ein `imap store` (`+FLAGS.SILENT`/`(\Deleted)`), ein
+  `imap raw` `SELECT "<folder>"` + `UID EXPUNGE <uid-set>`; jede Abweichung stoppt ohne weiteren
+  Write mit `expunge_selection_failed`. Kein SMTP, kein `message send`, kein Move-to-Trash, kein
+  mailbox-weites Expunge.
 * **Fehlerklassen:** eindeutig gescheitert (`draft_save_failed`), unklarer Ausgang
   (`draft_append_outcome_unknown`: Timeout, transient, Launch, Pipe, fremde Exception), nicht
   verifizierbar (`draft_verification_failed`), Teilausgang (`draft_replace_old_not_deleted`,
@@ -220,6 +226,38 @@ Der Mail-Desk repariert Diskrepanzen **niemals still oder automatisch**:
 * **Restgrenzen:** wie 5.2 (Windows ohne `O_NOFOLLOW`, Hardlinks, Export zuerst auf der Platte,
   Server-Normalisierung nur offline modelliert); zusätzlich ist der Nachweis semantisch, nicht
   bytegleich, und das Profil nimmt bewusst nur UTF-8/US-ASCII-Text plus Base64-Anhänge.
+
+### 5.4 Draft-Pfad Issue #100: Threading, Idempotenz, Dry-Run und Liste
+
+* **Mailbox-Wirkung:** `save_reply_draft`/`save_forward_draft` lesen die Quelle
+  (begrenzter Export) und folgen demselben Bindungs-/APPEND-/Verifikationspfad
+  wie 5.2/5.3; Reply schreibt `In-Reply-To`/`References` exakt (nie RFC 2047),
+  Forward schreibt keine Threading-Header. `save_draft` mit `--cc`/`--bcc`/
+  Threading-Optionen verifiziert diese Header im Rücklesen mit; der
+  `Re:`/`AW:`-Guard stoppt ohne Threading-Header vor jedem Write
+  (`draft_unthreaded_reply_refused`), außer explizit `--allow-unthreaded`
+  (`unthreaded_override`).
+* **Journal/Idempotenz:** Ein `--idempotency-key` schreibt nur Metadaten
+  (Fingerabdruck, Status, Ergebnis-Envelope) ins bestehende Draft-Journal;
+  verified Retry ohne zweiten APPEND, Konflikt `draft_idempotency_conflict`,
+  unklarer Vorzustand `draft_idempotency_state_ambiguous`.
+* **Read-only Grenzen:** `validate_raw_draft` liest genau eine zonengebundene
+  `.eml` über den bestehenden Raw-EML-Validator und schreibt weder Journal noch
+  Mailbox (null Mailbox-Kommandos). `list_drafts` liest Ordner-Listing plus
+  begrenzte Rohexporte und liefert Anhang-Inventar (Name/MIME/SHA-256), ohne
+  Save/Delete/Expunge/Flag-Mutation.
+* **Message-ID-Lookup:** `find_envelopes_by_message_id` beendet bei unvollständiger
+  v1-Listung sofort ohne Header-Reads; v3 nutzt `envelope search mid:<norm>`
+  serverseitig (fail-closed bei Fehler/Unterstützung) auch in
+  `verify_in_target_folder`. Der Read-Pfad bewahrt `raw_message_id` exakt.
+* **UIDPLUS-Löschung (Issue #184 Option a):** `delete_draft` und der Löschschritt
+  von `replace_draft` verlangen unter v3 die gecachte Capability-Probe
+  (`imap raw CAPABILITY`); ohne **UIDPLUS** fail-closed
+  `expunge_uidplus_unsupported` vor jedem Write. Mit UIDPLUS flaggt genau ein
+  `imap store` die Ziel-UID, ein begrenztes `imap raw`-Skript führt
+  `UID EXPUNGE` aus, und Preflight-/Postflight-Listings erzwingen die reine
+  Zielauswahl (`expunge_selection_failed` bei Abweichung ohne weiteren Write).
+  v1 behält `flag add deleted` + `folder expunge`; kein Move-to-Trash.
 
 ---
 

@@ -313,6 +313,154 @@ def resolve_himalaya_profile_or_none() -> HimalayaProfile | None:
     return _profile_for_executable(executable)
 
 
+#: Bounded cache for the IMAP ``UIDPLUS`` capability probe, keyed per resolved
+#: installation/profile/config/account.  A fixture gives each hermetic run a
+#: fresh executable/config path, so cached answers never leak between tests.
+_UIDPLUS_CACHE: dict[tuple[Any, ...], bool] = {}
+_UIDPLUS_CACHE_LOCK = threading.Lock()
+_MAX_UIDPLUS_CACHE_ENTRIES = 64
+
+
+def parse_capability_response(output: object) -> bool:
+    """Return whether one bounded ``CAPABILITY`` response advertises ``UIDPLUS``.
+
+    Only the exact server response shape is accepted: one untagged
+    ``* CAPABILITY <tokens...>`` line plus one ``OK ...`` completion line (in
+    either order), no other lines.  ``UIDPLUS`` must be a distinct capability
+    token; arbitrary text containing the substring never counts.
+    """
+    text = str(output)
+    lines = [line.strip() for line in text.replace("\r\n", "\n").split("\n") if line.strip()]
+    if not lines:
+        return False
+    capability_tokens: list[str] | None = None
+    saw_ok = False
+    for line in lines:
+        upper = line.upper()
+        if upper == "* CAPABILITY" or upper.startswith("* CAPABILITY "):
+            if capability_tokens is not None:
+                return False
+            capability_tokens = line[len("* CAPABILITY"):].split()
+            continue
+        if upper == "OK" or upper.startswith("OK "):
+            if saw_ok:
+                return False
+            saw_ok = True
+            continue
+        return False
+    return (
+        saw_ok
+        and capability_tokens is not None
+        and any(token.upper() == "UIDPLUS" for token in capability_tokens)
+    )
+
+
+def _uidplus_cache_key(account: str | None) -> tuple[Any, ...] | None:
+    """Return the cache key of the resolved installation/profile/config/account."""
+    try:
+        executable, config_path = resolve_himalaya_invocation()
+        profile = _profile_for_executable(executable)
+    except HimalayaInvocationError:
+        return None
+    installation = _profile_cache_key(executable)
+    if installation is None:
+        installation = ("virtual", str(executable))
+    return (installation, profile.name, str(config_path), account or "")
+
+
+def probe_uidplus_capability(account: str | None = None, *, timeout: int = 10) -> bool:
+    """Probe and cache the server ``UIDPLUS`` capability through ``imap raw CAPABILITY``.
+
+    The probe is one bounded v3 ``imap raw CAPABILITY`` command.  Only a valid
+    server capability response containing the distinct ``UIDPLUS`` token yields
+    ``True``; an absent, unknown, malformed or failed response yields ``False``
+    so callers fail closed before any write.  The answer is cached per resolved
+    installation/profile/config/account so repeated draft operations issue at
+    most one probe.
+    """
+    key = _uidplus_cache_key(account)
+    if key is not None:
+        with _UIDPLUS_CACHE_LOCK:
+            cached = _UIDPLUS_CACHE.get(key)
+            if cached is not None:
+                return cached
+    try:
+        output = run_himalaya(
+            ["imap", "raw", "CAPABILITY"],
+            account=account,
+            timeout=timeout,
+            max_retries=1,
+        )
+        result = parse_capability_response(output)
+    except Exception:  # noqa: BLE001 - any failed probe is an unknown capability
+        result = False
+    if key is not None:
+        with _UIDPLUS_CACHE_LOCK:
+            if len(_UIDPLUS_CACHE) >= _MAX_UIDPLUS_CACHE_ENTRIES:
+                _UIDPLUS_CACHE.pop(next(iter(_UIDPLUS_CACHE)), None)
+            _UIDPLUS_CACHE[key] = result
+    return result
+
+
+def _resolved_profile_name_or_none() -> str | None:
+    """Return the resolved profile name, or ``None`` when no profile is provable."""
+    try:
+        profile = resolve_himalaya_profile_or_none()
+    except Exception:  # noqa: BLE001 - an unprovable profile keeps the legacy path
+        return None
+    return getattr(profile, "name", None) if profile is not None else None
+
+
+def resolve_himalaya_account_email(
+    account: str | None = None,
+    *,
+    config_path: str | Path | None = None,
+) -> str | None:
+    """Return the selected account's configured ``email`` address, or ``None``.
+
+    Total and read-only: an unreadable/invalid configuration, an ambiguous
+    account selection or a missing/invalid email value yields ``None``.  The
+    address is used to derive the bound account ``From`` header for draft
+    operations when the caller did not supply one.
+    """
+    try:
+        path = config_path
+        if path is None:
+            try:
+                _executable, resolved_path = resolve_himalaya_invocation()
+            except Exception:  # noqa: BLE001 - no bound email available
+                return None
+            path = resolved_path
+        document = _load_himalaya_config_document(path)
+        if not isinstance(document, dict):
+            return None
+        selected = _select_himalaya_account(document, account)
+        if selected is _NO_ACCOUNT_SELECTED:
+            return None
+        accounts = document.get("accounts")
+        settings = (
+            accounts.get(selected)
+            if selected is not None and isinstance(accounts, dict)
+            else None
+        )
+        value = settings.get("email") if isinstance(settings, dict) else None
+        if value is None:
+            value = document.get("email")
+        if not isinstance(value, str):
+            return None
+        text = value.strip()
+        if not text or not text.isascii():
+            return None
+        if text.count("@") != 1 or any(character.isspace() or ord(character) < 32 for character in text):
+            return None
+        local, domain = text.split("@", 1)
+        if not local or not domain:
+            return None
+        return text
+    except Exception:  # noqa: BLE001 - a total read-only lookup never fails a caller
+        return None
+
+
 def resolve_himalaya_downloads_dir(
     account: str | None = None,
     *,
@@ -2305,22 +2453,40 @@ def find_envelopes_by_message_id(
     """Return ``(matching envelope ids, complete)`` for one Message-ID in ``folder``.
 
     Unlike ``verify_in_target_folder`` this does not stop at the first match and has no subject
-    shortcut: the ``Message-ID`` header of EVERY envelope of the listing is read.  The budget is
+    shortcut: under v1 the ``Message-ID`` header of EVERY envelope of the listing is read; under
+    v3 the server-side structured ``envelope search mid:<normalized>`` is used (no per-envelope
+    header reads), and an unsupported or failed search fails closed with a bounded
+    ``HimalayaInvocationError`` instead of falling back to an unbounded listing.  The v1 budget is
     ``UNIQUE_LOOKUP_MAX_HEADER_READS`` header reads; ``complete`` is ``True`` only when the whole
     folder fits into it (``len(envelopes) + reserve <= budget`` -- ``reserve`` leaves room for a
     message that is about to be appended), every header read succeeded and no envelope carries more
-    than one ``Message-ID`` header.  Otherwise ``complete`` is ``False`` (the first budget-many
-    newest envelopes are still examined and reported) and a caller needing uniqueness must fail
-    closed.  ``subject`` is accepted for call compatibility and deliberately not used.
+    than one ``Message-ID`` header.  When ``complete`` is already ``False`` after the listing, the
+    lookup exits immediately with zero header reads.  ``subject`` is accepted for call compatibility
+    and deliberately not used.
     """
     wanted = normalize_message_id(message_id)
+    if _resolved_profile_name_or_none() == PROFILE_V3:
+        output = run_himalaya(
+            [
+                "-o", "json", "envelope", "list", "-f", folder,
+                "-s", str(UNIQUE_LOOKUP_ENVELOPE_WINDOW),
+                f"mid:{wanted}",
+            ],
+            account=account, timeout=30, max_retries=2,
+        )
+        entries, _next_page = decode_v3_envelope_output(output)
+        matches = [
+            str(entry["id"])
+            for entry in entries[:UNIQUE_LOOKUP_MAX_HEADER_READS]
+            if entry.get("message_id") == wanted
+        ]
+        return matches, True
     out = run_himalaya(
         ["-o", "json", "envelope", "list", "-f", folder, "-s", str(UNIQUE_LOOKUP_ENVELOPE_WINDOW)],
         account=account, timeout=30, max_retries=2,
     )
     if profile_of(out) == PROFILE_V3:
-        # v3 publishes the Message-ID as the listing's ``messageId``: no
-        # per-envelope header reads are needed (or started) here.
+        # Defensive compatibility if a v1-shaped call receives a v3 output.
         entries, next_page = decode_v3_envelope_output(out)
         complete = (
             next_page is None
@@ -2337,6 +2503,9 @@ def find_envelopes_by_message_id(
         out = out[out.find("["):]
     envelopes = json.loads(out)
     complete = len(envelopes) < UNIQUE_LOOKUP_ENVELOPE_WINDOW and len(envelopes) + reserve <= UNIQUE_LOOKUP_MAX_HEADER_READS
+    if not complete:
+        # Absence cannot be proven by this lookup; do not start up to 50 sequential reads.
+        return [], False
     matches: list[str] = []
     for env in envelopes[:UNIQUE_LOOKUP_MAX_HEADER_READS]:
         candidate = str(env["id"])
@@ -3599,7 +3768,10 @@ def _details_from_v3_view(
     raw_mid = payload.get("messageId")
     if not (isinstance(raw_mid, str) and raw_mid.strip()):
         raw_mid = _header_text("messageId")
-    norm_mid = normalize_message_id(raw_mid) if raw_mid else ""
+    raw_mid_text = raw_mid.strip() if isinstance(raw_mid, str) else ""
+    if raw_mid_text and not (raw_mid_text.startswith("<") and raw_mid_text.endswith(">")):
+        raw_mid_text = f"<{raw_mid_text}>"
+    norm_mid = normalize_message_id(raw_mid_text) if raw_mid_text else ""
     text = payload.get("text")
     body_text = text if isinstance(text, str) else ""
     if not body_text.strip():
@@ -3613,7 +3785,7 @@ def _details_from_v3_view(
         "envelope_id": str(env_id),
         "folder": folder,
         "message_id": norm_mid,
-        "raw_message_id": f"<{norm_mid}>" if norm_mid else "",
+        "raw_message_id": raw_mid_text,
         "subject": subject or _header_text("subject") or fb_subj,
         "from": _v3_address_string(payload.get("from"))
         or _v3_address_string(header_map.get("from"))
@@ -4082,7 +4254,11 @@ def verify_in_target_folder(
             return str(candidate_env_id)
 
     try:
-        out = run_himalaya(["-o", "json", "envelope", "list", "-f", target_folder, "-s", "150"], account=account, timeout=30, max_retries=2)
+        listing_args = ["-o", "json", "envelope", "list", "-f", target_folder, "-s", "150"]
+        use_v3_search = _resolved_profile_name_or_none() == PROFILE_V3
+        if use_v3_search:
+            listing_args.append(f"mid:{norm_target}")
+        out = run_himalaya(listing_args, account=account, timeout=30, max_retries=2)
         if profile_of(out) == PROFILE_V3:
             entries, _next_page = decode_v3_envelope_output(out)
             msg_id_matches = [

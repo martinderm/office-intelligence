@@ -160,7 +160,7 @@ subcommand).
 | Move | `message copy <target> <id> -f <source>` + `message delete <id> -f <source>` (refused with `himalaya_move_unsupported` on Gmail/JMAP) | `--json message move -f <source> -t <target> <id>` (native; copy+delete only without a native move) |
 | Delete | `message delete <id> -f <f>` | `--json message delete -m <f> <id>` (moves to Trash; in Trash it is final) |
 | Flag add | `flag add <flag> <id> -f <f>` | `--json flag add --flag <flag> -m <f> <id>` (`--flag` is mandatory; only seen/answered/flagged/draft/important/junk) |
-| Expunge | `folder expunge <f>` | **no ID-selective expunge**: `imap expunge <MAILBOX>` is IMAP-only and mailbox-wide; `message delete` in Trash is final (see the draft limit below) |
+| Expunge | `folder expunge <f>` | **no mailbox-wide expunge**: `imap expunge <MAILBOX>` is IMAP-only and mailbox-wide; drafts use the bounded UIDPLUS `imap store` + `imap raw` `UID EXPUNGE` path only (see the draft limit below) |
 
 The v1 profile keeps the byte-identical legacy argv for every caller, including
 `-o json`/`-f`/`--preview`/`-H`/`-F`/`-d`, the `-a` placement and the normalized
@@ -266,21 +266,38 @@ Himalaya process, no mailbox, no network, no credentials). This adapter has
 **no live mailbox proof**: the v3.0.0 values above are external read-only field
 evidence, not an adapter run, and no live send or mailbox mutation is claimed.
 
-#### v3 expunge limit (drafts)
+#### v3 expunge option (a): UIDPLUS-only ID-selective drafts
 
-Himalaya v3 has **no ID-selective expunge**. `imap expunge <MAILBOX>` exists only
-for IMAP and acts **mailbox-wide**: it expunges every `\Deleted` message of that
-mailbox, foreign ones included. `message delete` moves a message to the trash
-folder, and inside the trash folder it is **permanent**. Deleting one unsent
-draft therefore remains unsupported under v3: `delete_draft` and the mandatory
-delete step of `replace_draft` resolve the profile through the same bounded
-cached `--version` probe the command builder uses (a version probe is not a
-mailbox command) and raise `himalaya_expunge_unsupported` **before** any
-save/append/flag/delete/expunge.
+Himalaya v3 has **no ID-selective expunge** command of its own. `imap expunge
+<MAILBOX>` exists only for IMAP and acts **mailbox-wide**: it expunges every
+`\Deleted` message of that mailbox, foreign ones included. `message delete`
+moves a message to the trash folder, and inside the trash folder it is
+**permanent**. The v3 adapter therefore accepts only two narrowly bounded `imap`
+forms: `imap raw CAPABILITY` (read-only probe) and `imap store` with
+`+FLAGS.SILENT`/`(\Deleted)` on explicit numeric UIDs, plus the exact
+`SELECT "<folder>"\r\nUID EXPUNGE <uid-set>` script through `imap raw`;
+`imap expunge`, `folder expunge`, other `imap raw` scripts, non-`\Deleted`
+flags, missing `-f`/`-m` and non-numeric UIDs fail closed.
+
+`delete_draft` and the mandatory delete step of `replace_draft` resolve the
+profile through the same bounded cached `--version` probe the command builder
+uses (a version probe is not a mailbox command) and probe the server
+`CAPABILITY` response exactly once per resolved installation/profile/account.
+Only the distinct `UIDPLUS` token proves support; absent, malformed, unknown or
+failed probes raise `expunge_uidplus_unsupported` **before** any write-shaped
+command. With `UIDPLUS`, a preflight folder listing proves the target is present
+and no foreign envelope carries `\Deleted`; exactly one `imap store` flags the
+target UID; a post-store listing proves only the target is flagged; exactly one
+`imap raw` `UID EXPUNGE` script runs; and a post-expunge listing proves the
+target disappeared while every other envelope stayed intact. Every deviation
+aborts without further writes with `expunge_selection_failed`. `replace_draft`
+checks the capability before any replacement APPEND, so without `UIDPLUS` no
+replacement draft is appended; with it the new draft is appended and verified
+first and the old target is deleted through the same selective path.
 An unknown or unstartable version fails closed before the write
-(`himalaya_version_unsupported`/`himalaya_unavailable`). They never degrade to a
-move-to-Trash, and `replace_draft` starts no replacement append.
-`save_draft`/`save_raw_draft` keep the v3
+(`himalaya_version_unsupported`/`himalaya_unavailable`). No path degrades to a
+move-to-Trash or `message delete`; v1 keeps `flag add deleted` + `folder
+expunge`. `save_draft`/`save_raw_draft` keep the v3
 `message add --mailbox <folder> --flag draft` + stdin mapping (no `-o plain`, no
 `--json` on the translated command); the v1 `message save -o plain` + stdin path
 is unchanged.
@@ -663,15 +680,19 @@ journal.
   the v3 profile the same canonical message bytes (without the v1 compensator)
   and the same once-only rule go to `message add --mailbox <folder> --flag
   draft`; the translated command carries no `-o plain` and no `--json`.
-- **Delete without UID MOVE:** `delete-draft` runs
+- **Delete without UID MOVE:** under v1 `delete-draft` runs
   `flag add deleted <envelope_id> -f <folder>` and then
   `folder expunge <folder>`. `message delete` is deliberately not used: Himalaya
   documents that it "moves it to the trash folder" for a non-trash folder, which is
-  exactly the forbidden UID MOVE. Under the resolved v3 profile both
-  `delete-draft` and `replace-draft` refuse before any write with
-  `himalaya_expunge_unsupported`, because v3 has **no ID-selective expunge**:
-  `imap expunge <MAILBOX>` is IMAP-only and mailbox-wide, and `message delete`
-  would move to Trash (and is final only inside Trash).
+  exactly the forbidden UID MOVE. Under the resolved v3 profile `delete-draft`
+  and the delete step of `replace-draft` require a cached `imap raw CAPABILITY`
+  probe advertising `UIDPLUS`, flag the exact target with `imap store`, guard
+  preflight/postflight listings, and issue one bounded `imap raw` `UID EXPUNGE`
+  script; absent capability yields `expunge_uidplus_unsupported` before any
+  write, and any selection deviation yields `expunge_selection_failed` without
+  further writes. `replace-draft` checks the capability before its replacement
+  APPEND. `imap expunge <MAILBOX>` is IMAP-only and mailbox-wide and is never
+  used.
 - **Replace (new-then-delete):** `replace-draft` appends the replacement draft first
   and deletes the old one afterwards. A crash between the two steps leaves both
   drafts observable (documented crash window); the draft journal records both

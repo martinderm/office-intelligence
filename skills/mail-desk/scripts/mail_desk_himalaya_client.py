@@ -269,6 +269,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p_save_draft.add_argument("-s", "--subject", type=str, required=True, help="Draft subject.")
     p_save_draft.add_argument("-b", "--body", type=str, default="", help="Draft body text.")
     p_save_draft.add_argument("--cc", type=str, default=None, help="Optional Cc recipients.")
+    p_save_draft.add_argument("--bcc", type=str, default=None, help="Optional Bcc recipients.")
+    p_save_draft.add_argument(
+        "--in-reply-to", dest="in_reply_to", type=str, default=None,
+        help="Exact Message-ID of the message this draft replies to.",
+    )
+    p_save_draft.add_argument(
+        "--references", type=str, default=None,
+        help="Whitespace-separated Message-ID chain for the References header.",
+    )
+    p_save_draft.add_argument(
+        "--allow-unthreaded", dest="allow_unthreaded", action="store_true",
+        help="Explicit override for a Re:/AW: Subject draft without threading headers.",
+    )
+    p_save_draft.add_argument(
+        "--idempotency-key", dest="idempotency_key", type=str, default=None,
+        help="Optional idempotency key: a safe retry reuses the verified draft; conflicts fail closed.",
+    )
     p_save_draft.add_argument(
         "-f",
         "--folder",
@@ -277,6 +294,75 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Drafts folder (default: resolved dynamically from the mailbox).",
     )
     _add_attachment_arguments(p_save_draft, replace=False)
+
+    # save-reply-draft (derive To/Cc/Subject/threading from a source envelope)
+    p_save_reply = subparsers.add_parser(
+        "save-reply-draft",
+        parents=[common_parent],
+        help="Compose and append a reply draft derived from a source envelope.",
+    )
+    p_save_reply.add_argument(
+        "--source", type=str, required=True, metavar="FOLDER/ID",
+        help="Source envelope as '<folder>/<envelope-id>' (hierarchical folder via rsplit).",
+    )
+    p_save_reply.add_argument("-b", "--body", type=str, default="", help="New reply text (on top).")
+    p_save_reply.add_argument("--cc", type=str, default=None, help="Optional explicit Cc override.")
+    p_save_reply.add_argument("--bcc", type=str, default=None, help="Optional Bcc recipients.")
+    p_save_reply.add_argument(
+        "--idempotency-key", dest="idempotency_key", type=str, default=None,
+        help="Optional idempotency key: a safe retry reuses the verified draft; conflicts fail closed.",
+    )
+    p_save_reply.add_argument(
+        "-f", "--folder", type=str, default=None,
+        help="Target Drafts folder (default: resolved dynamically from the mailbox).",
+    )
+    _add_attachment_arguments(p_save_reply, replace=False)
+
+    # save-forward-draft (Weitergeleitete Nachricht block, no In-Reply-To)
+    p_save_forward = subparsers.add_parser(
+        "save-forward-draft",
+        parents=[common_parent],
+        help="Compose and append a forward draft derived from a source envelope.",
+    )
+    p_save_forward.add_argument(
+        "--source", type=str, required=True, metavar="FOLDER/ID",
+        help="Source envelope as '<folder>/<envelope-id>' (hierarchical folder via rsplit).",
+    )
+    p_save_forward.add_argument("-t", "--to", type=str, required=True, help="Forward recipient address(es).")
+    p_save_forward.add_argument("-b", "--body", type=str, default="", help="New forward text (on top).")
+    p_save_forward.add_argument("--cc", type=str, default=None, help="Optional Cc recipients.")
+    p_save_forward.add_argument("--bcc", type=str, default=None, help="Optional Bcc recipients.")
+    p_save_forward.add_argument(
+        "--idempotency-key", dest="idempotency_key", type=str, default=None,
+        help="Optional idempotency key: a safe retry reuses the verified draft; conflicts fail closed.",
+    )
+    p_save_forward.add_argument(
+        "-f", "--folder", type=str, default=None,
+        help="Target Drafts folder (default: resolved dynamically from the mailbox).",
+    )
+    _add_attachment_arguments(p_save_forward, replace=False)
+
+    # validate-raw-draft (pure dry-run using the existing raw-EML validator)
+    p_validate_raw = subparsers.add_parser(
+        "validate-raw-draft",
+        parents=[common_parent],
+        help="Dry-run validate one workspace zone .eml; zero mailbox or journal writes.",
+    )
+    p_validate_raw.add_argument(
+        "--eml", type=str, required=True, metavar="PATH",
+        help="Workspace-relative path of one regular *.eml inside the four data zones.",
+    )
+
+    # list-drafts (read-only verified draft list with attachment inventory)
+    p_list_drafts = subparsers.add_parser(
+        "list-drafts",
+        parents=[common_parent],
+        help="List drafts read-only with attachment inventory (filename, MIME, SHA-256).",
+    )
+    p_list_drafts.add_argument(
+        "-f", "--folder", type=str, default=None,
+        help="Drafts folder (default: resolved dynamically from the mailbox).",
+    )
 
     # save-raw-draft (Raw-EML import, issue #18: one prepared .eml through the same verified stdin APPEND)
     p_save_raw = subparsers.add_parser(
@@ -826,6 +912,11 @@ def op_save_draft(
     folder: str | None = None,
     account: str | None = None,
     cc: str | None = None,
+    bcc: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+    allow_unthreaded: bool = False,
+    idempotency_key: str | None = None,
     from_addr: str | None = None,
     journal: "drafts.DraftJournal | None" = None,
     data_dir: Path | None = None,
@@ -848,6 +939,11 @@ def op_save_draft(
         folder=folder,
         account=account,
         cc=cc,
+        bcc=bcc,
+        in_reply_to=in_reply_to,
+        references=references,
+        allow_unthreaded=allow_unthreaded,
+        idempotency_key=idempotency_key,
         from_addr=from_addr,
         journal=active_journal,
         attachments=attachments,
@@ -855,6 +951,108 @@ def op_save_draft(
         lease_id=lease_id,
         conversation_id=conversation_id,
     )
+
+
+def op_save_reply_draft(
+    source: str,
+    body: str = "",
+    *,
+    folder: str | None = None,
+    account: str | None = None,
+    cc: str | None = None,
+    bcc: str | None = None,
+    from_addr: str | None = None,
+    date: str | None = None,
+    message_id: str | None = None,
+    journal: "drafts.DraftJournal | None" = None,
+    data_dir: Path | None = None,
+    attachments: Any = None,
+    lease_id: str | None = None,
+    conversation_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Compose and append a reply draft derived from ``<folder>/<envelope-id>``."""
+    active_journal = _active_draft_journal(journal, data_dir)
+    return drafts.save_reply_draft(
+        source,
+        body,
+        folder=folder,
+        account=account,
+        cc=cc,
+        bcc=bcc,
+        from_addr=from_addr,
+        date=date,
+        message_id=message_id,
+        journal=active_journal,
+        attachments=attachments,
+        workspace_root=_draft_workspace_root(active_journal) if attachments else None,
+        lease_id=lease_id,
+        conversation_id=conversation_id,
+        idempotency_key=idempotency_key,
+    )
+
+
+def op_save_forward_draft(
+    source: str,
+    to: str,
+    body: str = "",
+    *,
+    folder: str | None = None,
+    account: str | None = None,
+    cc: str | None = None,
+    bcc: str | None = None,
+    from_addr: str | None = None,
+    date: str | None = None,
+    message_id: str | None = None,
+    journal: "drafts.DraftJournal | None" = None,
+    data_dir: Path | None = None,
+    attachments: Any = None,
+    lease_id: str | None = None,
+    conversation_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Compose and append a forward draft derived from ``<folder>/<envelope-id>``."""
+    active_journal = _active_draft_journal(journal, data_dir)
+    return drafts.save_forward_draft(
+        source,
+        to,
+        body,
+        folder=folder,
+        account=account,
+        cc=cc,
+        bcc=bcc,
+        from_addr=from_addr,
+        date=date,
+        message_id=message_id,
+        journal=active_journal,
+        attachments=attachments,
+        workspace_root=_draft_workspace_root(active_journal) if attachments else None,
+        lease_id=lease_id,
+        conversation_id=conversation_id,
+        idempotency_key=idempotency_key,
+    )
+
+
+def op_validate_raw_draft(
+    eml: str,
+    *,
+    data_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Purely dry-run validate one workspace zone .eml (zero mailbox/journal writes)."""
+    from core.readiness import workspace_root_from_data_dir
+
+    base = Path(data_dir) if data_dir is not None else resolve_data_dir()
+    root = workspace_root_from_data_dir(base)
+    return drafts.validate_raw_draft(eml, workspace_root=root)
+
+
+def op_list_drafts(
+    *,
+    folder: str | None = None,
+    account: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return the read-only verified draft list with attachment inventory."""
+    return drafts.list_drafts(folder=folder, account=account)
 
 
 def op_save_raw_draft(
@@ -1201,10 +1399,88 @@ def execute_manifest(manifest_path: Path, account: str | None = None) -> dict[st
                     body=str(op.get("body", "")),
                     folder=op.get("folder"),
                     cc=op.get("cc"),
+                    bcc=op.get("bcc"),
+                    in_reply_to=op.get("in_reply_to"),
+                    references=op.get("references"),
+                    allow_unthreaded=bool(op.get("allow_unthreaded", False)),
+                    idempotency_key=op.get("idempotency_key"),
                     account=acc,
                     # Lease credentials come only from the environment / CLI flags, never from a manifest.
                     attachments=op.get("attachments"),
                 )
+            elif action in ["save_reply_draft", "savereplydraft"]:
+                if not isinstance(op.get("source"), str) or not op["source"].strip():
+                    raise ValueError("save_reply_draft requires a non-empty 'source' string.")
+                if not set(op) <= {
+                    "action", "source", "body", "folder", "account", "cc", "bcc",
+                    "from_addr", "date", "message_id", "attachments", "idempotency_key",
+                }:
+                    raise ValueError(
+                        "save_reply_draft accepts only 'source', 'body', 'folder', 'account', 'cc', "
+                        "'bcc', 'from_addr', 'date', 'message_id', 'attachments' and 'idempotency_key'."
+                    )
+                op_account = op.get("account")
+                if op_account is not None and str(op_account).strip() and (
+                    not acc or str(op_account).strip() != str(acc).strip()
+                ):
+                    raise AccountDriftError(
+                        f"Account drift detected in manifest operation: operation specifies '{op_account}', "
+                        f"but manifest is bound to '{acc}'"
+                    )
+                res = op_save_reply_draft(
+                    source=op["source"],
+                    body=str(op.get("body", "")),
+                    folder=op.get("folder"),
+                    account=acc,
+                    cc=op.get("cc"),
+                    bcc=op.get("bcc"),
+                    from_addr=op.get("from_addr"),
+                    date=op.get("date"),
+                    message_id=op.get("message_id"),
+                    attachments=op.get("attachments"),
+                    idempotency_key=op.get("idempotency_key"),
+                )
+            elif action in ["save_forward_draft", "saveforwarddraft"]:
+                if not isinstance(op.get("source"), str) or not op["source"].strip():
+                    raise ValueError("save_forward_draft requires a non-empty 'source' string.")
+                if not str(op.get("to", "")).strip():
+                    raise ValueError("save_forward_draft requires a 'to' recipient.")
+                if not set(op) <= {
+                    "action", "source", "to", "body", "folder", "account", "cc", "bcc",
+                    "from_addr", "date", "message_id", "attachments", "idempotency_key",
+                }:
+                    raise ValueError(
+                        "save_forward_draft accepts only 'source', 'to', 'body', 'folder', 'account', "
+                        "'cc', 'bcc', 'from_addr', 'date', 'message_id', 'attachments' and 'idempotency_key'."
+                    )
+                op_account = op.get("account")
+                if op_account is not None and str(op_account).strip() and (
+                    not acc or str(op_account).strip() != str(acc).strip()
+                ):
+                    raise AccountDriftError(
+                        f"Account drift detected in manifest operation: operation specifies '{op_account}', "
+                        f"but manifest is bound to '{acc}'"
+                    )
+                res = op_save_forward_draft(
+                    source=op["source"],
+                    to=op.get("to"),
+                    body=str(op.get("body", "")),
+                    folder=op.get("folder"),
+                    account=acc,
+                    cc=op.get("cc"),
+                    bcc=op.get("bcc"),
+                    from_addr=op.get("from_addr"),
+                    date=op.get("date"),
+                    message_id=op.get("message_id"),
+                    attachments=op.get("attachments"),
+                    idempotency_key=op.get("idempotency_key"),
+                )
+            elif action in ["validate_raw_draft", "validaterawdraft"]:
+                if not isinstance(op.get("eml"), str) or not op["eml"].strip():
+                    raise ValueError("validate_raw_draft requires an 'eml' path string.")
+                res = op_validate_raw_draft(eml=op["eml"])
+            elif action in ["list_drafts", "listdrafts"]:
+                res = op_list_drafts(folder=op.get("folder"), account=acc)
             elif action == "save_raw_draft":
                 # Closed schema: the message is the file; a lease never comes from a manifest.
                 if not set(op) <= {"action", "eml", "folder", "account"}:
@@ -1448,10 +1724,46 @@ def main(argv: list[str] | None = None) -> int:
                 folder=args.folder,
                 account=args.account,
                 cc=args.cc,
+                bcc=args.bcc,
+                in_reply_to=args.in_reply_to,
+                references=args.references,
+                allow_unthreaded=args.allow_unthreaded,
+                idempotency_key=args.idempotency_key,
                 attachments=args.attach,
                 lease_id=args.lease_id,
                 conversation_id=args.conversation_id,
             )
+        elif sub == "save_reply_draft":
+            result = op_save_reply_draft(
+                source=args.source,
+                body=args.body,
+                folder=args.folder,
+                account=args.account,
+                cc=args.cc,
+                bcc=args.bcc,
+                idempotency_key=args.idempotency_key,
+                attachments=args.attach,
+                lease_id=args.lease_id,
+                conversation_id=args.conversation_id,
+            )
+        elif sub == "save_forward_draft":
+            result = op_save_forward_draft(
+                source=args.source,
+                to=args.to,
+                body=args.body,
+                folder=args.folder,
+                account=args.account,
+                cc=args.cc,
+                bcc=args.bcc,
+                idempotency_key=args.idempotency_key,
+                attachments=args.attach,
+                lease_id=args.lease_id,
+                conversation_id=args.conversation_id,
+            )
+        elif sub == "validate_raw_draft":
+            result = op_validate_raw_draft(eml=args.eml)
+        elif sub == "list_drafts":
+            result = op_list_drafts(folder=args.folder, account=args.account)
         elif sub == "save_raw_draft":
             result = op_save_raw_draft(
                 eml=args.eml,

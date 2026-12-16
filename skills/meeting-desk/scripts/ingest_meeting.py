@@ -958,6 +958,32 @@ def _entry_paths(routing: dict, stem: str, artifacts: dict) -> dict:
     }
 
 
+def _review_tokens(reason: object) -> list[str]:
+    """Split a ``review_reason`` into deduplicated ordered tokens."""
+    if not isinstance(reason, str):
+        return []
+    tokens: list[str] = []
+    for part in reason.split(";"):
+        token = part.strip()
+        if token and token not in tokens:
+            tokens.append(token)
+    return tokens
+
+
+def _append_review_token(reason: object, token: str) -> str | None:
+    """Append one token at token level, preserving first-occurrence order."""
+    tokens = _review_tokens(reason)
+    if token not in tokens:
+        tokens.append(token)
+    return "; ".join(tokens) or None
+
+
+def _remove_review_token(reason: object, token: str) -> str | None:
+    """Remove one token while preserving the remaining token order."""
+    tokens = [item for item in _review_tokens(reason) if item != token]
+    return "; ".join(tokens) or None
+
+
 def _review_state(record: dict, status: str, changed: bool,
                   existing: dict | None) -> tuple[bool, str | None]:
     if existing is not None and not changed:
@@ -2064,7 +2090,7 @@ def publish_registered_transcript(content, *, workspace_root, lease_id, meeting_
 
 def publish_registered_summary(content, *, workspace_root, lease_id, meeting_id,
                                conversation_id=None, trusted_workspace_lock_root=None,
-                               dry_run=False) -> dict:
+                               dry_run=False, reviewed: bool = False) -> dict:
     """Replace only the registered, writer-owned summary of one meeting (OI #52, P1).
 
     ``content`` is the complete summary file text including its frontmatter; the
@@ -2074,11 +2100,18 @@ def publish_registered_summary(content, *, workspace_root, lease_id, meeting_id,
     registered ``summary_path`` or without the registered file is rejected
     instead of creating an orphan, and a summary that is not provably
     writer-owned is never overwritten.
+
+    With ``reviewed=True`` (OI #190, opt-in), a successful apply transitions the
+    register entry to ``content_status: "curated"`` and
+    ``review_recommended: False`` and removes the ``content-changed`` token from
+    ``review_reason``; identical summary bytes still apply this register-only
+    transition without rewriting the summary or its ownership record.
     """
     return _publish_registered(
         "summary", content, workspace_root=workspace_root, lease_id=lease_id,
         meeting_id=meeting_id, conversation_id=conversation_id,
-        trusted_workspace_lock_root=trusted_workspace_lock_root, dry_run=dry_run)
+        trusted_workspace_lock_root=trusted_workspace_lock_root, dry_run=dry_run,
+        reviewed=reviewed)
 
 
 def retitle_registered_meeting(title, *, workspace_root, lease_id, meeting_id,
@@ -2125,7 +2158,7 @@ _REGISTERED_ARTIFACTS = {
 
 def _publish_registered(kind: str, content, *, workspace_root, lease_id, meeting_id,
                         conversation_id=None, trusted_workspace_lock_root=None,
-                        dry_run=False) -> dict:
+                        dry_run=False, reviewed: bool = False) -> dict:
     spec = _REGISTERED_ARTIFACTS[kind]
     try:
         workspace = _workspace_root(workspace_root)
@@ -2142,7 +2175,8 @@ def _publish_registered(kind: str, content, *, workspace_root, lease_id, meeting
             if _CONTROL.search(content):
                 raise _Reject(f"{kind} content contains unsupported control characters")
         return _execute_registered(
-            lambda: _registered_plan(workspace, meeting_id, data, spec, kind),
+            lambda: _registered_plan(workspace, meeting_id, data, spec, kind,
+                                     reviewed=reviewed),
             label=kind, workspace=workspace, lease_id=lease_id, meeting_id=meeting_id,
             conversation_id=conversation_id,
             trusted_workspace_lock_root=trusted_workspace_lock_root, dry_run=dry_run)
@@ -2251,7 +2285,8 @@ def _require_exclusive_registered_path(entries: list[dict], existing: dict, fiel
                       "refusing publication")
 
 
-def _registered_plan(root: Path, meeting_id: str, data: bytes, spec: dict, kind: str) -> dict:
+def _registered_plan(root: Path, meeting_id: str, data: bytes, spec: dict, kind: str,
+                     *, reviewed: bool = False) -> dict:
     field = spec["field"]
     register, entries, register_raw = _read_register(root)
     matches = [entry for entry in entries if meeting_id in _entry_identities(entry)[0]]
@@ -2293,8 +2328,20 @@ def _registered_plan(root: Path, meeting_id: str, data: bytes, spec: dict, kind:
     if changed:
         entry["content_status"] = "provisional"
         entry["review_recommended"] = True
-        reasons = [existing.get("review_reason"), "content-changed"]
-        entry["review_reason"] = "; ".join(dict.fromkeys(item for item in reasons if item))
+        entry["review_reason"] = _append_review_token(
+            existing.get("review_reason"), "content-changed")
+        entry_changed = True
+    transitioned = False
+    if reviewed and spec["replace_only"]:
+        curated_reason = _remove_review_token(entry.get("review_reason"), "content-changed")
+        if (entry.get("content_status") != "curated"
+                or entry.get("review_recommended") is not False
+                or entry.get("review_reason") != curated_reason):
+            entry["content_status"] = "curated"
+            entry["review_recommended"] = False
+            entry["review_reason"] = curated_reason
+            transitioned = True
+    if changed or transitioned:
         entry["last_synced_at"] = _iso_now()
         entry_changed = True
     document = dict(register["document"])
@@ -2677,11 +2724,35 @@ def _read_record_argument(value: str) -> str:
         raise _Reject("record input is not valid UTF-8") from None
 
 
+def _read_summary_cli(value: str) -> str:
+    """Read one CLI summary file strictly before any publication planning."""
+    path = Path(value)
+    try:
+        info = path.lstat()
+    except OSError:
+        raise _Reject(f"--publish-summary: summary file not found or unreadable: {value}") from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise _Reject(f"--publish-summary: summary file is not a regular file: {value}")
+    if info.st_size > MAX_LOCAL_ARTIFACT_BYTES:
+        raise _Reject("--publish-summary: summary file exceeds the supported size")
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raise _Reject(f"--publish-summary: summary file cannot be read: {value}") from None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _Reject("--publish-summary: summary file is not valid UTF-8") from None
+
+
 def _run(argv: list[str] | None = None) -> tuple[dict, int]:
     parser = _Parser(description="Canonical meeting-desk record writer.")
     parser.add_argument("--capabilities", action="store_true")
     parser.add_argument("--record")
     parser.add_argument("--local", action="store_true")
+    parser.add_argument("--publish-summary", dest="publish_summary", action="store_true")
+    parser.add_argument("--retitle", action="store_true")
+    parser.add_argument("--reviewed", action="store_true")
     parser.add_argument("--summary")
     parser.add_argument("--transcript")
     parser.add_argument("--raw")
@@ -2700,6 +2771,7 @@ def _run(argv: list[str] | None = None) -> tuple[dict, int]:
     parser.add_argument("--project")
     parser.add_argument("--event")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--apply", action="store_true")
     parser.add_argument("--apply-plan")
     parser.add_argument("--inspect", action="store_true")
     parser.add_argument("--recover", action="store_true")
@@ -2707,11 +2779,74 @@ def _run(argv: list[str] | None = None) -> tuple[dict, int]:
     args = parser.parse_args(argv)
 
     if args.capabilities:
-        if any((args.record, args.local, args.summary, args.transcript, args.raw,
+        if any((args.record is not None, args.local, args.publish_summary, args.retitle,
+                args.reviewed, args.summary, args.transcript, args.raw, args.title,
                 args.workspace, args.lease_id, args.inspect, args.recover,
-                args.topic, args.project, args.event, args.apply_plan)):
+                args.topic, args.project, args.event, args.apply_plan, args.apply)):
             raise _Reject("--capabilities cannot be combined with workspace operations")
         return _success_envelope("Available", "Writer capabilities.", capabilities()), 0
+
+    if args.publish_summary or args.retitle:
+        if args.publish_summary and args.retitle:
+            raise _Reject("--publish-summary and --retitle are mutually exclusive")
+        mode = "--publish-summary" if args.publish_summary else "--retitle"
+        shared_conflicts = (
+            ("--record", args.record is not None),
+            ("--local", args.local),
+            ("--inspect", args.inspect),
+            ("--recover", args.recover),
+            ("--capabilities", args.capabilities),
+            ("--transcript", args.transcript is not None),
+            ("--raw", args.raw is not None),
+            ("--date", args.date is not None),
+            ("--start-utc", args.start_utc is not None),
+            ("--duration", args.duration is not None),
+            ("--participants", args.participants is not None),
+            ("--rewrite-frontmatter", args.rewrite_frontmatter),
+            ("--topic", args.topic is not None),
+            ("--project", args.project is not None),
+            ("--event", args.event is not None),
+            ("--apply-plan", args.apply_plan is not None),
+        )
+        mode_conflicts = (
+            (("--title", args.title is not None),)
+            if args.publish_summary
+            else (("--reviewed", args.reviewed),
+                  ("--summary", args.summary is not None))
+        )
+        conflicting = [name for name, active in (*shared_conflicts, *mode_conflicts)
+                       if active]
+        if conflicting:
+            raise _Reject(f"{mode} cannot be combined with {conflicting[0]}")
+        if args.dry_run and args.apply:
+            raise _Reject("--dry-run and --apply are mutually exclusive")
+        if not args.workspace:
+            raise _Reject(f"--workspace is required for {mode}")
+        if not args.meeting_id:
+            raise _Reject(f"{mode} requires --meeting-id")
+        if args.publish_summary:
+            if not args.summary:
+                raise _Reject("--publish-summary requires --summary")
+            content = _read_summary_cli(args.summary)
+            envelope = publish_registered_summary(
+                content, workspace_root=args.workspace, lease_id=args.lease_id,
+                meeting_id=args.meeting_id, conversation_id=args.conversation_id,
+                trusted_workspace_lock_root=args.workspace_lock_root,
+                dry_run=not args.apply, reviewed=args.reviewed)
+        else:
+            if args.title is None:
+                raise _Reject("--retitle requires --title")
+            envelope = retitle_registered_meeting(
+                args.title, workspace_root=args.workspace, lease_id=args.lease_id,
+                meeting_id=args.meeting_id, conversation_id=args.conversation_id,
+                trusted_workspace_lock_root=args.workspace_lock_root,
+                dry_run=not args.apply)
+        return envelope, _exit_code(envelope)
+
+    if args.apply:
+        raise _Reject("--apply is only supported with --publish-summary or --retitle")
+    if args.reviewed:
+        raise _Reject("--reviewed is only supported with --publish-summary")
     if args.inspect and args.recover:
         raise _Reject("--inspect and --recover are mutually exclusive")
     if (args.inspect or args.recover) and (args.record or args.local):

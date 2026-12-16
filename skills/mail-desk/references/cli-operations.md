@@ -699,6 +699,10 @@ oder direkt als Subcommand:
 
 ```bash
 python3 scripts/mail_desk_himalaya_client.py save-draft -t a@example.org -s "Betreff" -b "Text" --json
+python3 scripts/mail_desk_himalaya_client.py save-reply-draft --source INBOX/41 -b "Antwort" --json
+python3 scripts/mail_desk_himalaya_client.py save-forward-draft --source INBOX/41 -t weiter@example.org -b "FYI" --json
+python3 scripts/mail_desk_himalaya_client.py validate-raw-draft --eml data/eingang/entwurf.eml --json
+python3 scripts/mail_desk_himalaya_client.py list-drafts --json
 python3 scripts/mail_desk_himalaya_client.py delete-draft 41 -f "Drafts" --json
 python3 scripts/mail_desk_himalaya_client.py replace-draft 41 -t a@example.org -s "Betreff" -b "Text" --json
 ```
@@ -732,23 +736,33 @@ python3 scripts/mail_desk_himalaya_client.py replace-draft 41 -t a@example.org -
   Journal-Eintrag, ohne argv-Fallback und ohne Wiederholung (`max_retries=1`);
   andere Fehler propagieren. `OSError` (Start oder Kommunikation, Payload- und
   Nicht-Payload-Pfad) → `himalaya_launch_failed` mit unbekanntem Ausgang.
-- **Löschen ohne UID MOVE:** `delete-draft` setzt `\Deleted` direkt am Envelope
-  (`flag add deleted`) und entfernt die markierte Nachricht danach mit
+- **Löschen ohne UID MOVE:** Unter v1 setzt `delete-draft` `\Deleted` direkt am
+  Envelope (`flag add deleted`) und entfernt die markierte Nachricht danach mit
   `folder expunge`. `message delete` wird bewusst nicht verwendet: für einen
   Nicht-Trash-Ordner verschiebt Himalaya die Nachricht in den Trash-Ordner.
-  Himalaya v3 kennt **kein ID-selektives Expunge**: `imap expunge <MAILBOX>`
-  existiert nur für IMAP und wirkt **mailbox-weit** (alle `\Deleted` dieser
-  Mailbox, auch fremde); `message delete` ist nur **in Trash endgültig**. Deshalb
-  lösen `delete-draft` und der Pflicht-Löschschritt von `replace-draft` das
-  Profil über dieselbe begrenzte, gecachte `--version`-Probe wie der
-  Kommando-Builder auf (keine Mailbox-Aktion) und brechen **vor jedem Write** mit
-  `himalaya_expunge_unsupported` ab; ein Move-to-Trash als Ersatz ist
-  ausgeschlossen. Unbekannte/nicht startbare Versionen stoppen vor dem Write.
-  Die verwendeten Kommandos stammen aus der zentralen Versionsmatrix (v1
-  unverändert; v3 u. a. `mailbox list`, `envelope list/search` mit `-m`,
-  `message read --json`, `message add --mailbox --flag draft`,
-  `message copy -f/-t`, `message move -f/-t`, `message delete -m`,
-  `flag add --flag <flag> -m`; `deleted` ist kein v3-Flag und wird verweigert).
+  Himalaya v3 hat kein eingebautes ID-selektives Expunge: `imap expunge
+  <MAILBOX>` existiert nur für IMAP und wirkt **mailbox-weit** (alle `\Deleted`
+  dieser Mailbox, auch fremde); `message delete` ist nur **in Trash endgültig**.
+  Deshalb lösen `delete-draft` und der Pflicht-Löschschritt von `replace-draft`
+  das Profil über dieselbe begrenzte, gecachte `--version`-Probe wie der
+  Kommando-Builder auf (keine Mailbox-Aktion) und proben die Server-Capability
+  explizit über begrenztes `imap raw CAPABILITY` (gecacht pro aufgelöster
+  Installation/Profil/Account). Fehlt das Token **UIDPLUS** oder schlägt die
+  Probe fehl, bricht der Pfad **vor jedem Write** mit
+  `expunge_uidplus_unsupported` ab; `replace-draft` prüft dies vor jedem
+  Ersatz-APPEND. Mit UIDPLUS erzwingen Preflight-/Postflight-Listings die reine
+  Zielauswahl: genau ein begrenztes `imap store` (`+FLAGS.SILENT`/`(\Deleted)`,
+  nur Ziel-UID), ein begrenztes `imap raw`-Skript `SELECT "<folder>"` +
+  `UID EXPUNGE <uid-set>`, danach Ziel weg/alle anderen intakt; jede Abweichung
+  bricht ohne weiteren Write mit `expunge_selection_failed` ab. Ein
+  Move-to-Trash oder mailbox-weites Expunge ist ausgeschlossen. Unbekannte/nicht
+  startbare Versionen stoppen vor dem Write. Die verwendeten Kommandos stammen
+  aus der zentralen Versionsmatrix (v1 unverändert; v3 u. a. `mailbox list`,
+  `envelope list/search` mit `-m`, `message read --json`,
+  `message add --mailbox --flag draft`, `message copy -f/-t`,
+  `message move -f/-t`, `message delete -m`, `flag add --flag <flag> -m` sowie
+  die eng begrenzten `imap store`/`imap raw`-Formen; `deleted` ist kein v3-Flag
+  und wird verweigert).
 - **Version und Payload:** Die versionsbewusste Abbildung wählt pro Executable
   genau ein Profil (`1.2.x` → v1, `3.x` → v3); unbekannte/fehlende Versionen
   stoppen fail-closed vor jedem Mailbox-Kommando. Unter v3 geht die kanonische
@@ -767,6 +781,43 @@ python3 scripts/mail_desk_himalaya_client.py replace-draft 41 -t a@example.org -
   `folder`, `subject`, `to`, `date` und `action`; beim Ersetzen zusätzlich
   `old_envelope_id` und `crash_window`. Das Journal ist bewusst eine eigene Datei
   und **nicht** das `batch-recovery-journal.json` des Batch-Pfads.
+- **Reply/Forward, Threading-Guard, Idempotenz (Issue #100):**
+  `save-reply-draft --source <folder>/<id>` leitet To/Cc/Betreff (`Re:`/`AW:`
+  bleibt, sonst `Re:`), exaktes `In-Reply-To` und vollständige `References` aus
+  der Quelle ab; `save-forward-draft --source <folder>/<id> -t <to>` nutzt
+  `Weitergeleitete Nachricht` und keine Threading-Header. `save-draft` unterstützt
+  `--cc`, `--bcc`, `--in-reply-to`, `--references`, `--allow-unthreaded` und
+  `--idempotency-key`; `save-reply-draft` und `save-forward-draft` unterstützen
+  ebenfalls `--cc`, `--bcc` und `--idempotency-key`. Ein `Re:`/`AW:`-Betreff
+  ohne Threading-Header bricht fail-closed mit `draft_unthreaded_reply_refused`
+  ab (Override setzt `unthreaded_override=true`). Ein Idempotenz-Schlüssel
+  liefert bei sicherem Retry den verifizierten Entwurf ohne zweiten APPEND und
+  endet bei Konflikt/unklarem Vorzustand als `draft_idempotency_conflict` bzw.
+  `draft_idempotency_state_ambiguous`. Text-Entwürfe aus Reply/Forward sowie
+  `save-draft` mit Threading-Headern werden nach dem APPEND semantisch
+  zurückgelesen (u. a. exakte `In-Reply-To`/`References`, Header, Text); ein
+  fehlender/umschriebener Threading-Header oder Rücklesefehler endet
+  fail-closed mit `draft_verification_failed`. Manifest-Aktionen
+  `save_reply_draft` und `save_forward_draft` reichen `cc`, `bcc`,
+  `idempotency_key` (sowie `from_addr`, `date`, `message_id`, `attachments` und
+  optional den account-identischen `account`-Schlüssel) durch und weisen
+  unbekannte Schlüssel ab. `validate_raw_draft` und `list_drafts` folgen
+  derselben Oberfläche; `validate-raw-draft --eml PATH` ist ein reiner Dry-run
+  ohne Mailbox-/Journal-Write, `list-drafts` liest Betreff/To/Datum plus
+  Anhang-Inventar (Dateiname, MIME, SHA-256) ohne Mutation. `allow_unthreaded`
+  und die neuen Header-Schlüssel sind auch im Manifest zulässig.
+- **UIDPLUS-Guard nach Ersetzen:** Scheitert `replace-draft` nach dem
+  verifizierten Ersatz-APPEND am UIDPLUS-Löschguard, wird `DraftPartialError`
+  mit `new_envelope`, Journal-Status `old_delete_failed` und einer Meldung erzeugt,
+  die `expunge_selection_failed` und das mögliche Vorhandensein beider Entwürfe
+  nennt (kein nackter `DraftError` ohne neues Envelope).
+- **Message-ID-Suche (Issue #100):** `find_envelopes_by_message_id` beendet
+  bei bereits unvollständiger v1-Listung sofort ohne sequenzielle Header-Reads
+  und nutzt unter v3 die serverseitige strukturierte Suche
+  `envelope search mid:<normalized>` (ohne Rückfall auf unbegrenztes Listing;
+  nicht unterstützt/gescheitert → fail-closed `HimalayaInvocationError`). Der
+  v3-Verifikationspfad `verify_in_target_folder` nutzt dieselbe Suche; der
+  Read-Pfad bewahrt `raw_message_id` exakt neben normalisierter `message_id`.
 
 ### Entwürfe mit Dateianhängen (Issue #18)
 
