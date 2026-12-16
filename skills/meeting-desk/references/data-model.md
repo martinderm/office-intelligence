@@ -80,13 +80,23 @@ Rules (normative for the canonical writer):
   `meeting_date` carries the calendar day independently.
 * **Content status.** New or changed generated content is `provisional`.
   `accepted` is only preserved from an unchanged human decision; it is never a
-  writer outcome. Legacy status values are preserved as existing values, not
-  re-emitted as new enum values.
-* **Review.** `review_recommended` is monotonic: an adapter or writer trigger may
-  add review, never remove it. Unrouting, estimated time, unknown duration,
-  changed content and the adapter's own request are recorded in
-  `review_reason`. Human dispositions are preserved for unchanged content. This
-  package has no automatic transition to `accepted`.
+  writer outcome. **Issue #190 (additive):** a successful reviewed summary
+  publication (`publish_registered_summary(..., reviewed=True)` /
+  `--publish-summary --reviewed`) transitions the entry to
+  `content_status: "curated"` with `review_recommended: false`. An unchanged
+  reingest preserves that human decision; changed generated content returns to
+  `provisional`/review-required. Legacy status values are preserved as existing
+  values, not re-emitted as new enum values.
+* **Review.** `review_recommended` is monotonic on the writer/adapter paths: an
+  adapter or writer trigger may add review, never remove it; only the explicit
+  reviewed summary transition flips it to `false` and removes the
+  `content-changed` token. Unrouting, estimated time, unknown duration, changed
+  content and the adapter's own request are recorded in `review_reason`.
+  `review_reason` is an ordered, semicolon-separated token list: repeated tokens
+  are deduplicated on every append path (first-occurrence order, other tokens
+  untouched), and removing a token preserves the remaining order. Human
+  dispositions are preserved for unchanged content. This package has no
+  automatic transition to `accepted`.
 * **Byte-verbatim artifacts.** Summary/transcript bodies are stored unchanged
   under a generated frontmatter; the raw transcript is stored with no frontmatter
   and is **immutable** after the first publication. LF or CRLF is preserved.
@@ -296,7 +306,57 @@ Publication is delegated to the canonical writer: only the registered
 `transcript_path` of exactly one meeting may be updated, and only while the file
 is provably writer-owned (recorded hash). A byte-identical rebuild is a no-op.
 `--check` stays read-only. For a byte-identical rebuild the same metadata options
-belong to the documented call. The builder header's `date` is a builder-specific
+belong to the documented call.
+
+**Issue #190 — `--check` resolution and `--meeting-id` register mode:**
+
+* `--check` without an explicit `--meeting-id` reads the meeting ID from the
+  leading frontmatter of the `--out` file (exactly one `meeting_id:` line that is a
+  non-empty JSON string) and otherwise fails closed with exit 2 naming
+  `--meeting-id`; it **never** falls back to the raw filename stem. A previously
+  built transcript therefore checks clean without `--meeting-id`.
+* Pure `--check` works without `--workspace`: it performs a read-only byte
+  comparison with directly resolvable `--raw`/`--corrections`/`--out` paths and
+  derives the workspace root deterministically from the canonical zone segment of
+  the resolved `--raw` path (`memory/references`, `memory/evidence`,
+  `memory/cloud` or `data`); a raw path without such a zone segment fails closed
+  with exit 2. Build and `--init-template` still require `--workspace`; when
+  `--workspace` is given the existing containment checks apply.
+* With `--workspace` and `--meeting-id`, omitted path/metadata options resolve for
+  build and `--check` from the unique `meetings.json` entry **exactly when at
+  least one of the three path options `--raw`/`--corrections`/`--out` is
+  omitted**; with all three explicit, the legacy explicit mode keeps omitted
+  metadata empty (`title: ""`, `date: null`, `dateString: ""`). Resolution maps:
+  `--raw` ← `transcript_raw_path`, `--out` ← `transcript_path`, `--title` ←
+  `title`, `--date` ← register `date` (epoch ms) when present else `meeting_date`
+  (ISO day) when present else absent, `--date-string` ← register `dateString`
+  when present; explicit CLI options always win. When the entry is matched via
+  `source.external_id`/alias, the entry's stable `meeting_id` (else `id`) is the
+  effective ID for header, delegation and `--check`; an entry without a usable
+  stable ID is rejected (exit 2). `--corrections` is the explicit option or the
+  standard path `<stem>.corrections.json` next to the raw transcript (stem = raw
+  filename without `.transcript.raw.md`). Unknown or ambiguous meeting IDs,
+  malformed/legacy registers, missing required registered paths and missing
+  corrections files are fail-closed (exit 2) without stem/slug guessing. The
+  `--out` read for frontmatter resolution is containment-checked against the
+  canonical data zones and bounded to a regular, non-linked file ≤ 4 MiB before
+  decoding; oversized or non-regular targets are rejected (exit 2) without an
+  unbounded read.
+* The preflight (`meeting_preflight.py`, schema `meeting-preflight/1`) is a
+  read-only collector over the same register/evidence structures; its
+  `evid_context` exposes structured `entries` (meeting day) and `month_entries`
+  (all month journals) with `{evid_id, journal, date, title, meeting_id}` and a
+  deterministic `next_evid_id` (`null` when `01`..`99` is exhausted). The finalize
+  helper (`finalize_meeting.py`, schema `meeting-finalize/1`) validates
+  corrections, runs builder build + byte-identical check with the real
+  `corrections_count`/`unklar_count`, optionally publishes a summary
+  (`reviewed` pass-through) and optionally inserts an idempotent EVID block into
+  the canonical monthly journal whose basename must equal `<meeting_date[:7]>.md`
+  and which must not be a registered artifact or ownership-record path; default
+  EVID ID allocation scans all month journals for an existing `Quelle`
+  `meeting_id` block (identical = no-op with existing ID/journal, differing =
+  rejection) and explicit IDs are checked across all day journals. Neither adds a new register schema or a new
+  `content_status` value beyond the additive `curated`. The builder header's `date` is a builder-specific
 union (#52 P2): `null` when absent, the integer for epoch milliseconds, or a quoted
 ISO calendar day (`date: "2026-10-27"`) for a strict `YYYY-MM-DD` input, in which
 case `dateString` defaults to the same day. A bare day never becomes a midnight
@@ -313,13 +373,22 @@ transcript and the summary seam.
 The summary has its own publication seam next to the transcript seam:
 `ingest_meeting.publish_registered_summary(content, *, workspace_root, lease_id,
 meeting_id, conversation_id=None, trusted_workspace_lock_root=None,
-dry_run=False)` (Python API like `publish_registered_transcript`; there is no
-CLI flag). It replaces **only** the registered `summary_path` of exactly one
-meeting. The transcript, the raw transcript and their ownership records are not
-read for writing, so they stay byte- and record-identical; the register entry
-only moves to `content_status: provisional` with `review_recommended`, a
-`content-changed` reason and a fresh `last_synced_at`, and the summary ownership record is rewritten with the
-new hash and size.
+dry_run=False, reviewed=False)` (Python API like
+`publish_registered_transcript`, plus the CLI subcommand `ingest_meeting.py
+--publish-summary --meeting-id <id> --summary <file> --workspace <ws>
+[--reviewed] [--dry-run|--apply] [--json]`; plan/dry-run is the CLI default,
+`--apply` needs an owned lease). It replaces **only** the registered
+`summary_path` of exactly one meeting. The transcript, the raw transcript and
+their ownership records are not read for writing, so they stay byte- and
+record-identical; without `reviewed` the register entry moves to
+`content_status: provisional` with `review_recommended: true`, appended
+`content-changed` token (deduplicated as above), and a fresh `last_synced_at`,
+and the summary ownership record is rewritten with the new hash and size.
+With `reviewed=True` a successful apply sets `content_status: curated`,
+`review_recommended: false` and removes the `content-changed` token while
+preserving the other tokens in order; identical summary bytes still apply that
+register-only transition deterministically without rewriting the summary or its
+ownership record.
 
 * `content` is the complete summary file text including frontmatter. It is stored
   byte-exact (UTF-8, no newline translation); the writer does not render or
@@ -354,9 +423,13 @@ A third registered-artifact seam corrects the title of an existing meeting witho
 a hand edit (which would break ownership):
 `ingest_meeting.retitle_registered_meeting(title, *, workspace_root, lease_id,
 meeting_id, conversation_id=None, trusted_workspace_lock_root=None, dry_run=False)`
-(Python API, no CLI flag). It shares the plan, lease, journal and recovery path of
-the other seams and returns the same envelopes (`DryRun`/`Unchanged`/`Applied`/
-`Rejected`/`RecoveryRequired`; plan action `retitle_meeting`).
+(Python API and CLI subcommand `ingest_meeting.py --retitle --meeting-id <id>
+--title "<title>" --workspace <ws> [--dry-run|--apply] [--json]`; plan/dry-run
+is the CLI default and `--apply` needs an owned lease). It shares the plan,
+lease, journal and recovery path of the other seams and returns the same
+envelopes (`DryRun`/`Unchanged`/`Applied`/`Rejected`/`RecoveryRequired`; plan
+action `retitle_meeting`). Review/content status — including `curated` — is left
+unchanged.
 
 * **What changes.** The register entry's `title`, and the single `title:` line of
   the leading frontmatter of the registered summary and transcript (the writer
