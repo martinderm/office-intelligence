@@ -51,6 +51,60 @@ Es wird verschoben, nicht kopiert; die Registerpfade sind SSOT.
   (z. B. `--upgrade`) sind Fehler, keine stille Migration.
 - Fehlendes Register ≠ beschädigtes Register: ein fehlendes Register wird neu
   angelegt, ein beschädigtes oder nacktes Array wird abgewiesen.
+- **Issue #190 — Publish/Retitle per CLI:** Summary-Ersatz läuft über
+  `ingest_meeting.py --publish-summary --meeting-id <id> --summary <datei>
+  --workspace <ws> [--reviewed] [--dry-run|--apply] --json`; mit `--apply` und
+  eigener Lease ersetzt er nur die registrierte, Writer-eigene Summary. Plan ist
+  Default (keine Lease, keine Mutation). `--reviewed` setzt bei Erfolg
+  `content_status: "curated"`, `review_recommended: false` und entfernt
+  `content-changed` aus `review_reason` (andere Tokens in Reihenfolge bleiben;
+  bei byte-identischer Summary nur die Register-Transition). Ohne `--reviewed`
+  bleibt geänderter Inhalt `provisional`/reviewpflichtig; wiederholte
+  `content-changed`-Einträge werden dedupliziert. Titelkorrektur läuft über
+  `--retitle --meeting-id <id> --title "<Titel>"` (plan/apply, gleiche
+  Lease-Regel) und lässt Pfade, Slugs, Raw, Bodies und Review-/Inhaltsstatus
+  unverändert.
+
+### 2b. Deterministischer Meeting-Loop: Collect → kuratierter LLM-Pass → Apply/Verify
+
+- **Collect (`meeting_preflight.py`, read-only, keine Lease):**
+  `--workspace <ws> --meeting-id <id> --detail-json <pfad> [--date YYYY-MM-DD]
+  [--open-tasks <pfad>] --json` liefert im Sechs-Feld-Envelope `data.schema:
+  "meeting-preflight/1"` den Registervergleich (`registered`/`new`),
+  das kompakte Arbeitspaket (Utterances `[<idx> | <mm:ss> | <speaker>] <text>`,
+  `summary_md2`, Speaker-Labels/-Vorschlag), begrenzte Entity-Kandidaten aus den
+  Workspace-Referenzen, vorhandene EVID-Einträge samt `next_evid_id` und
+  normalisierte offene Tasks. Fehlende/ungültige Eingaben enden Exit 2 ohne
+  Schreiben; ein beschädigtes/Legacy-Register ist fail-closed.
+- **Ein kuratierter LLM-Pass:** Auf Basis des Pakets Korrekturen
+  (`meeting-corrections/1`, belegte Refs), bei Bedarf eine neue Summary und die
+  EVID-Entscheidungen (`--evid-input`) erzeugen. Ohne registriertes Meeting
+  zuerst initialer Ingest; Titelkorrektur vor der Publikation per `--retitle`.
+- **Apply/Verify (`finalize_meeting.py`):** Ein Aufruf validiert Korrekturen,
+  baut/prüft das bereinigte Transkript über den Builder/Writer (echte Zähler
+  `corrections_count`/`unklar_count`), publiziert optional die Summary (inkl.
+  `--reviewed`) und rendert/insertiert optional einen EVID-Block atomar ins
+  kanonische Monats-Journal. Plan/Dry-run ist Default ohne Lease/Mutation;
+  `--apply` verlangt eine eigene Lease und ein ruhiges Journal, prüft alle
+  Stufen vor der ersten Mutation und liefert Exit 0/2/3 (`meeting-finalize/1`).
+  EVID-Ziel: `memory/evidence/{topics/<topic>|projects/<project>}/YYYY-MM.md`
+  (Topic vor Projekt); ungemappte Meetings brauchen `--journal` innerhalb
+  `memory/evidence/`. Der gerenderte Block folgt SKILL §4 mit Datum
+  (`dateString` oder `meeting_date`), Teilnehmern (Input > Register >
+  `unbekannt`), `Quelle` mit stabiler `meeting_id` und kanonischem
+  `summary_path` (Datei muss existieren), Beschlussliste, echten
+  `corrections_count`/`unklar_count`-Zählern und Tags `[meeting,
+  topic-or-project-slug, ...extras]`. EVID-ID explizit (`--evid-id`, Datumsteil
+  = `meeting_date`) oder nächste freie Sequenz; identischer Block = No-op,
+  abweichender Block gleicher ID = Rejection.
+- **Builder-Einzelweg:** `build_clean_transcript.py --check` fällt nie auf den
+  Dateinamen-Stamm zurück (Meeting-ID aus dem Frontmatter der `--out`-Datei oder
+  Exit 2), läuft für reines `--check` auch ohne `--workspace` (kanonisches
+  Zonensegment des `--raw`-Pfads), und mit `--workspace` + `--meeting-id` werden
+  ausgelassene Pfade/Metadaten samt Standard `<stem>.corrections.json` aus
+  `meetings.json` aufgelöst (explizite Optionen gewinnen). Die
+  Pflichtkette Builder-Lauf/`--check`/Summary-Review bleibt auch bei Nutzung des
+  Finalize-Helfers inhaltlich bindend.
 
 ---
 

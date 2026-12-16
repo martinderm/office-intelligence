@@ -381,6 +381,109 @@ def _template() -> dict[str, Any]:
     return json.loads(Path(__file__).with_name("corrections-template.json").read_text(encoding="utf-8"))
 
 
+def _frontmatter_meeting_id(text: str) -> str | None:
+    """Return the leading frontmatter ``meeting_id`` JSON string, if any."""
+    match = re.match(r"\A\ufeff?---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", text, re.S)
+    if not match:
+        return None
+    values: list[str] = []
+    for line in match.group(1).splitlines():
+        if line.startswith("meeting_id:"):
+            raw = line[len("meeting_id:"):].strip()
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return None
+            if not isinstance(parsed, str) or not parsed.strip():
+                return None
+            values.append(parsed)
+    if len(values) != 1:
+        return None
+    return values[0]
+
+
+def _derive_workspace_from_raw(raw_arg: str) -> Path:
+    """Derive the workspace root from the canonical zone segment of ``--raw``."""
+    resolved = Path(raw_arg).resolve()
+    parts = resolved.parts
+    candidates: list[Path] = []
+    for index in range(1, len(parts)):
+        if tuple(parts[index:index + 2]) in (
+                ("memory", "references"), ("memory", "evidence"), ("memory", "cloud")):
+            candidates.append(Path(*parts[:index]))
+        elif parts[index] == "data":
+            candidates.append(Path(*parts[:index]))
+    for candidate in reversed(candidates):
+        if candidate.is_dir() and resolved.is_relative_to(candidate):
+            return candidate
+    raise ValueError(
+        "--raw path has no canonical workspace data zone segment (memory/references, "
+        "memory/evidence, memory/cloud or data); cannot derive the workspace root for "
+        "--check")
+
+
+def _registered_entry(workspace: Path, meeting_id: str) -> dict[str, Any]:
+    writer = _writer()
+    try:
+        root = writer._workspace_root(workspace)
+        _register, entries, _raw = writer._read_register(root)
+    except writer._Reject as exc:
+        raise ValueError(str(exc)) from None
+    matches: list[dict[str, Any]] = []
+    for entry in entries:
+        names, _pairs = writer._entry_identities(entry)
+        source = entry.get("source")
+        external = source.get("external_id") if isinstance(source, dict) else None
+        if meeting_id in names or (isinstance(external, str) and external == meeting_id):
+            matches.append(entry)
+    if len(matches) != 1:
+        raise ValueError("the meeting id does not identify exactly one registered meeting")
+    return matches[0]
+
+
+def _resolve_from_register(args: Any, workspace: Path,
+                           meeting_id: str) -> tuple[str, str, str, str, str, str | None]:
+    """Resolve omitted path/metadata options from the unique register entry."""
+    entry = _registered_entry(workspace, meeting_id)
+    raw_arg = args.raw
+    if raw_arg is None:
+        relative = entry.get("transcript_raw_path")
+        if not isinstance(relative, str) or not relative:
+            raise ValueError("the registered meeting has no transcript_raw_path")
+        raw_arg = str(workspace / relative)
+    corr_arg = args.corrections
+    if corr_arg is None:
+        raw_resolved = Path(raw_arg).resolve()
+        suffix = ".transcript.raw.md"
+        stem = (raw_resolved.name[:-len(suffix)]
+                if raw_resolved.name.endswith(suffix) else raw_resolved.name)
+        corr_arg = str(raw_resolved.with_name(f"{stem}.corrections.json"))
+    out_arg = args.out
+    if out_arg is None:
+        relative = entry.get("transcript_path")
+        if not isinstance(relative, str) or not relative:
+            raise ValueError("the registered meeting has no transcript_path")
+        out_arg = str(workspace / relative)
+    title = args.title if args.title is not None else (
+        entry.get("title") if isinstance(entry.get("title"), str) else "")
+    date_arg = args.date
+    if date_arg is None:
+        date_value = entry.get("date")
+        if isinstance(date_value, bool):
+            date_value = None
+        if isinstance(date_value, int):
+            date_arg = str(date_value)
+        elif isinstance(entry.get("meeting_date"), str) and entry["meeting_date"]:
+            date_arg = entry["meeting_date"]
+        else:
+            date_arg = ""
+    date_string_arg = args.date_string
+    if date_string_arg is None:
+        value = entry.get("dateString")
+        date_string_arg = value if isinstance(value, str) else None
+    return raw_arg, corr_arg, out_arg, title, date_arg, date_string_arg
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> None:
         raise ValueError(message)
@@ -392,8 +495,8 @@ def _run(argv: list[str] | None = None) -> int:
     ap.add_argument("--corrections", help="corrections JSON (meeting-corrections/1)")
     ap.add_argument("--out", help="cleaned transcript output (*.transcript.md)")
     ap.add_argument("--meeting-id", default="")
-    ap.add_argument("--title", default="")
-    ap.add_argument("--date", default="")
+    ap.add_argument("--title", default=None)
+    ap.add_argument("--date", default=None)
     ap.add_argument("--date-string", default=None)
     ap.add_argument("--check", action="store_true",
                     help="verify-only: rebuild in memory and byte-compare with --out")
@@ -401,17 +504,20 @@ def _run(argv: list[str] | None = None) -> int:
                     help="write a template corrections file and exit")
     ap.add_argument("--force", action="store_true",
                      help="accepted for compatibility; never bypasses writer ownership")
-    ap.add_argument("--workspace", required=True, help="consuming workspace root")
+    ap.add_argument("--workspace", help="consuming workspace root")
     ap.add_argument("--lease-id", help="owned workspace-lock lease ID (writes only)")
     ap.add_argument("--conversation-id", help="owned workspace-lock conversation ID (writes only)")
     ap.add_argument("--workspace-lock-root",
                     help="trusted workspace-lock skill installation (isolated installs)")
     ap.add_argument("--json", action="store_true", help="canonical JSON envelope (also the default)")
     args = ap.parse_args(argv)
-    workspace = Path(args.workspace).resolve()
-    _normalize_date(args.date)  # reject a bad day before any read or write
+    if args.date is not None:
+        _normalize_date(args.date)  # reject a bad explicit day before any read or write
 
     if args.init_template:
+        if not args.workspace:
+            return _fail("--workspace is required for --init-template")
+        workspace = Path(args.workspace).resolve()
         if args.raw or args.corrections or args.out or args.check:
             raise ValueError("--init-template cannot be combined with build/check arguments")
         target = _workspace_path(workspace, Path(args.init_template))
@@ -435,12 +541,52 @@ def _run(argv: list[str] | None = None) -> int:
         _emit_text(_envelope({"ok": True, "action": ACTION, "mode": "init-template", "path": target.as_posix()}))
         return 0
 
-    if not args.raw or not args.corrections or not args.out:
+    if not args.check and not args.workspace:
+        return _fail("--workspace is required for a builder publication")
+    if args.workspace:
+        workspace = Path(args.workspace).resolve()
+    else:
+        if args.raw is None:
+            return _fail("--raw is required for --check without a workspace zone path")
+        workspace = _derive_workspace_from_raw(args.raw)
+
+    meeting_id = args.meeting_id or ""
+    if args.check and not meeting_id:
+        if args.out is None:
+            return _fail("--meeting-id is required: no --out file is available to resolve "
+                         "it from frontmatter")
+        try:
+            preview = Path(args.out).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return _fail(f"--meeting-id is required and --out cannot be read: {args.out}")
+        except OSError as exc:
+            return _fail(f"--meeting-id is required and --out cannot be read: {exc}")
+        except UnicodeError:
+            return _fail("--meeting-id is required and --out is not valid UTF-8")
+        parsed = _frontmatter_meeting_id(preview)
+        if not parsed:
+            return _fail("--meeting-id is required: --out frontmatter has no meeting_id "
+                         "JSON string")
+        meeting_id = parsed
+
+    title = args.title if args.title is not None else ""
+    date_arg = args.date if args.date is not None else ""
+    date_string = args.date_string
+    if meeting_id and (args.raw is None or args.corrections is None or args.out is None):
+        raw_arg, corr_arg, out_arg, title, date_arg, date_string = _resolve_from_register(
+            args, workspace, meeting_id)
+    else:
+        raw_arg, corr_arg, out_arg = args.raw, args.corrections, args.out
+    if not raw_arg or not corr_arg or not out_arg:
         return _fail("--raw, --corrections and --out are required")
-    raw_path, corr_path, out_path = Path(args.raw), Path(args.corrections), Path(args.out)
-    raw_path = _workspace_path(workspace, raw_path)
-    corr_path = _workspace_path(workspace, corr_path)
-    out_path = _workspace_path(workspace, out_path)
+    if not args.check and not meeting_id:
+        return _fail("--meeting-id is required: only a registered meeting transcript "
+                     "may be published (register the meeting via ingest first)")
+    _normalize_date(date_arg)  # reject a resolved/effective bad day before any read
+
+    raw_path = _workspace_path(workspace, Path(raw_arg))
+    corr_path = _workspace_path(workspace, Path(corr_arg))
+    out_path = _workspace_path(workspace, Path(out_arg))
     for source in (raw_path, corr_path):
         if out_path == source or (out_path.exists() and source.exists() and out_path.samefile(source)):
             raise ValueError("output must not alias the raw transcript or corrections file")
@@ -458,8 +604,7 @@ def _run(argv: list[str] | None = None) -> int:
     frontmatter = re.match(r"\A\ufeff?---\n.*?\n---(?:\n|\Z)", raw_text, re.S)
     body = raw_text[frontmatter.end():] if frontmatter else raw_text
     new_body, result = _apply(data, body)
-    header = _header(args.meeting_id or raw_path.stem.replace(".transcript.raw", ""),
-                     args.title, args.date, args.date_string,
+    header = _header(meeting_id, title, date_arg, date_string,
                      raw_path.relative_to(workspace).as_posix(), result)
     cleaned = header + new_body
     stats = result["stats"]
@@ -477,12 +622,9 @@ def _run(argv: list[str] | None = None) -> int:
         _emit_text(_envelope({"ok": False, "action": ACTION, "mode": "check", "drift": True, **stats}))
         return 1
 
-    if not args.meeting_id:
-        return _fail("--meeting-id is required: only a registered meeting transcript "
-                     "may be published (register the meeting via ingest first)")
     if not args.lease_id and not args.conversation_id:
         return _fail("an owned workspace-lock lease is required for publication")
-    result = _delegate(workspace, cleaned, out_path, args.meeting_id, args.lease_id,
+    result = _delegate(workspace, cleaned, out_path, meeting_id, args.lease_id,
                        args.conversation_id, args.workspace_lock_root)
     return _report(result, out_path, stats)
 

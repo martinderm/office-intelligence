@@ -8,6 +8,73 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
 
 ## [Unreleased]
 
+### 2026-12-16 - Meeting-Desk: Python-Automatisierung & Orchestrierung (Issue #190)
+
+#### Added
+
+- **CLI-Subcommands im Meeting-Writer:** `ingest_meeting.py --publish-summary
+  --meeting-id <id> --summary <datei> --workspace <ws> [--reviewed]
+  [--dry-run|--apply] --json` und `--retitle --meeting-id <id> --title "<titel>"
+  --workspace <ws> [--dry-run|--apply] --json` delegieren an die bestehenden
+  Seams `publish_registered_summary`/`retitle_registered_meeting`. Plan/Dry-run
+  ist der Default (ohne Lease, keine Mutation); `--apply` verlangt eine eigene
+  aktive Workspace-Lock-Lease; jeder Aufruf liefert genau einen kanonischen
+  Sechs-Feld-Envelope mit Exit 0/2/3. `--summary` wird als komplette Datei inkl.
+  Frontmatter streng (UTF-8, reguläre Datei, ≤ 4 MiB, Steuergrenzen) vor
+  Planung/Mutation validiert. `--capabilities` bleibt read-only mit unveränderten
+  Action-Namen.
+- **Deterministischer Collect/Apply-Loop:** Neu `skills/meeting-desk/scripts/
+  meeting_preflight.py` (read-only, keine Lease/Netzwerkaufrufe,
+  `meeting-preflight/1`) liefert Registry-Vergleich, kompaktes Arbeitspaket
+  (gestempelte Utterances, `summary_md2`, Speaker-Labels/-Vorschlag), begrenzte
+  Entity-Kandidaten, EVID-Kontext samt `next_evid_id` und normalisierte offene
+  Tasks. Neu `skills/meeting-desk/scripts/finalize_meeting.py` (`meeting-finalize/1`)
+  führt Plan/Apply für Korrekturvalidierung, Builder+Check mit echten
+  `corrections_count`/`unklar_count`, optionalen Summary-Publish (`--reviewed`)
+  und optionalen EVID-Block-Render/atomaren Append ins kanonische Monats-Journal
+  aus (kanonischer `summary_path`, Topic-vor-Projekt, `--journal` für ungemappte
+  Meetings, nächste freie/explizite EVID-ID, identischer Block = No-op,
+  abweichender Block gleicher ID = Rejection).
+- **Regressionen:** `test_issue190_ingest_cli.py` (18), `test_issue190_builder_check.py`
+  (9), `test_issue190_preflight.py` (6), `test_issue190_finalize.py` (14); die
+  meeting-desk-Suite umfasst nun 234 Testmethoden in 6 Modulen.
+
+#### Changed
+
+- **Review-Abschluss im Summary-Seam:** `publish_registered_summary(...,
+  reviewed=True)`/`--publish-summary --reviewed` setzt bei erfolgreichem Apply
+  `content_status: "curated"`, `review_recommended: false` und entfernt das
+  `content-changed`-Token aus `review_reason` (übrige Tokens behalten ihre
+  Reihenfolge; additive Statuswerte, Legacy-Werte bleiben erhalten). Bei
+  byte-identischer Summary wird nur die Register-Transition angewandt (kein
+  Summary-Rewrite, Ownership unverändert). Ohne `--reviewed` bleibt es
+  `provisional`/reviewpflichtig; unveränderter Reingest/Retitle erhalten
+  `curated`, geänderter generierter Inhalt fällt zurück.
+- **Builder-`--check` und `--meeting-id`-Auflösung:** `--check` ohne
+  `--meeting-id` liest die Meeting-ID aus dem führenden `--out`-Frontmatter
+  (`meeting_id:` JSON-String) oder bricht fail-closed mit Exit 2 ab — kein
+  Dateinamen-Stamm-Fallback mehr. Reines `--check` läuft ohne `--workspace`
+  (Workspace-Wurzel aus dem kanonischen Zonensegment des `--raw`-Pfads, sonst
+  Exit 2); Build und `--init-template` verlangen weiterhin `--workspace`. Mit
+  `--workspace` + `--meeting-id` werden ausgelassene Pfade/Metadaten aus dem
+  eindeutigen `meetings.json`-Eintrag aufgelöst (`--raw`, `--out`, `--title`,
+  `--date`, `--date-string`, `--corrections` Default `<stem>.corrections.json`);
+  explizite Optionen gewinnen, Fehlfälle sind fail-closed (Exit 2).
+- **Dokumentation/System Maps:** `skills/meeting-desk/SKILL.md`,
+  `scripts/README.md`, `references/data-model.md`, `references/meeting-workflow.md`
+  sowie L2- und L1-System-Map mit frischen Metriken (21 Dateien, 234 Tests in
+  6 Modulen) synchronisiert.
+
+#### Fixed
+
+- **Wiederholte `content-changed`-Tokens:** `review_reason` wird auf jedem
+  Anhängepfad tokenweise dedupliziert (Semikolon-getrennte Tokens, erste
+  Occurrence-Reihenfolge, andere Tokens unangetastet); Entfernen erhält die
+  Reihenfolge der übrigen Tokens.
+- **Doku-Korrektur:** Veraltete „kein CLI-Flag"-Aussagen zu
+  `publish_registered_summary`/`retitle_registered_meeting` durch die neuen
+  CLI-Verträge ersetzt und Review-Status-/EVID-Regeln präzisiert.
+
 ### 2026-12-02 - Mail-Desk: Batch-Artefakte, Sync-Replay-Zähler und HTML-Preview (Issue #172)
 
 #### Fixed
