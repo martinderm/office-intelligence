@@ -51,6 +51,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -58,6 +59,7 @@ from typing import Any
 
 ACTION = "build_clean_transcript"
 SCHEMA = "meeting-corrections/1"
+MAX_FRONTMATTER_BYTES = 4 * 1024 * 1024
 
 _PAIR_FMT = "\u201e{orig}\u201c \u2192 \u201e{corr}\u201c [korr: {cat} \u2192 {ref}]"
 _UNKLAR_FMT = "{token} [unklar: kein Workspace-Beleg]"
@@ -381,6 +383,44 @@ def _template() -> dict[str, Any]:
     return json.loads(Path(__file__).with_name("corrections-template.json").read_text(encoding="utf-8"))
 
 
+def _read_out_frontmatter_text(workspace: Path, value: str) -> str:
+    """Contain and bound the --out read used for --check frontmatter resolution."""
+    path = Path(value)
+    try:
+        target = _workspace_path(workspace, path)
+    except ValueError as exc:
+        raise ValueError(f"--meeting-id is required and --out is invalid: {exc}") from None
+    try:
+        lexical_info = path.lstat()
+    except FileNotFoundError:
+        raise ValueError(f"--meeting-id is required and --out cannot be read: {value}") from None
+    except OSError as exc:
+        raise ValueError(f"--meeting-id is required and --out cannot be read: {exc}") from None
+    if stat.S_ISLNK(lexical_info.st_mode) or not stat.S_ISREG(lexical_info.st_mode):
+        raise ValueError(f"--meeting-id is required and --out is not a regular file: {value}")
+    if lexical_info.st_size > MAX_FRONTMATTER_BYTES:
+        raise ValueError("--meeting-id is required and --out exceeds the supported size")
+    try:
+        info = target.lstat()
+    except OSError as exc:
+        raise ValueError(f"--meeting-id is required and --out cannot be read: {exc}") from None
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"--meeting-id is required and --out is not a regular file: {value}")
+    if info.st_size > MAX_FRONTMATTER_BYTES:
+        raise ValueError("--meeting-id is required and --out exceeds the supported size")
+    try:
+        with target.open("rb") as handle:
+            raw = handle.read(MAX_FRONTMATTER_BYTES + 1)
+    except OSError as exc:
+        raise ValueError(f"--meeting-id is required and --out cannot be read: {exc}") from None
+    if len(raw) > MAX_FRONTMATTER_BYTES:
+        raise ValueError("--meeting-id is required and --out exceeds the supported size")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError:
+        raise ValueError("--meeting-id is required and --out is not valid UTF-8") from None
+
+
 def _frontmatter_meeting_id(text: str) -> str | None:
     """Return the leading frontmatter ``meeting_id`` JSON string, if any."""
     match = re.match(r"\A\ufeff?---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", text, re.S)
@@ -442,9 +482,17 @@ def _registered_entry(workspace: Path, meeting_id: str) -> dict[str, Any]:
 
 
 def _resolve_from_register(args: Any, workspace: Path,
-                           meeting_id: str) -> tuple[str, str, str, str, str, str | None]:
+                           meeting_id: str) -> tuple[str, str, str, str, str, str | None, str]:
     """Resolve omitted path/metadata options from the unique register entry."""
     entry = _registered_entry(workspace, meeting_id)
+    stable_id = entry.get("meeting_id")
+    if not isinstance(stable_id, str) or not stable_id:
+        stable_id = entry.get("id")
+    if not isinstance(stable_id, str) or not stable_id:
+        names, _pairs = _writer()._entry_identities(entry)
+        stable_id = meeting_id if meeting_id in names else None
+    if not isinstance(stable_id, str) or not stable_id:
+        raise ValueError("the registered meeting has no stable meeting_id")
     raw_arg = args.raw
     if raw_arg is None:
         relative = entry.get("transcript_raw_path")
@@ -481,7 +529,7 @@ def _resolve_from_register(args: Any, workspace: Path,
     if date_string_arg is None:
         value = entry.get("dateString")
         date_string_arg = value if isinstance(value, str) else None
-    return raw_arg, corr_arg, out_arg, title, date_arg, date_string_arg
+    return raw_arg, corr_arg, out_arg, title, date_arg, date_string_arg, stable_id
 
 
 class _Parser(argparse.ArgumentParser):
@@ -556,13 +604,9 @@ def _run(argv: list[str] | None = None) -> int:
             return _fail("--meeting-id is required: no --out file is available to resolve "
                          "it from frontmatter")
         try:
-            preview = Path(args.out).read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return _fail(f"--meeting-id is required and --out cannot be read: {args.out}")
-        except OSError as exc:
-            return _fail(f"--meeting-id is required and --out cannot be read: {exc}")
-        except UnicodeError:
-            return _fail("--meeting-id is required and --out is not valid UTF-8")
+            preview = _read_out_frontmatter_text(workspace, args.out)
+        except ValueError as exc:
+            return _fail(str(exc))
         parsed = _frontmatter_meeting_id(preview)
         if not parsed:
             return _fail("--meeting-id is required: --out frontmatter has no meeting_id "
@@ -573,8 +617,8 @@ def _run(argv: list[str] | None = None) -> int:
     date_arg = args.date if args.date is not None else ""
     date_string = args.date_string
     if meeting_id and (args.raw is None or args.corrections is None or args.out is None):
-        raw_arg, corr_arg, out_arg, title, date_arg, date_string = _resolve_from_register(
-            args, workspace, meeting_id)
+        raw_arg, corr_arg, out_arg, title, date_arg, date_string, meeting_id = (
+            _resolve_from_register(args, workspace, meeting_id))
     else:
         raw_arg, corr_arg, out_arg = args.raw, args.corrections, args.out
     if not raw_arg or not corr_arg or not out_arg:

@@ -53,8 +53,13 @@ python skills/meeting-desk/scripts/ingest_meeting.py --retitle \
   `--apply` führt die Mutation aus und verlangt eine eigene aktive
   Workspace-Lock-Lease. `--dry-run` + `--apply` sowie die Subcommands untereinander
   und mit `--record`/`--local`/`--inspect`/`--recover`/`--capabilities` sind
-  unzulässig (Exit 2). `--apply` ohne Subcommand und `--reviewed` ohne
-  `--publish-summary` werden abgewiesen.
+  unzulässig (Exit 2). Modus-irrelevante Optionen werden ebenfalls vor jeder
+  Planung/Mutation mit Exit 2 abgewiesen: `--publish-summary` lehnt `--title`,
+  `--transcript`, `--raw`, `--date`, `--start-utc`, `--duration`,
+  `--participants`, `--rewrite-frontmatter`, `--topic`, `--project`, `--event`
+  und `--apply-plan` ab; `--retitle` lehnt `--reviewed`, `--summary` und dieselbe
+  Liste ab. `--apply` ohne Subcommand und `--reviewed` ohne `--publish-summary`
+  werden abgewiesen.
 * `--summary` ist die komplette Summary-Datei inkl. Frontmatter (UTF-8, reguläre
   Datei, ≤ 4 MiB, gleiche Steuergrenzen wie die API); fehlende, nicht-reguläre,
   unlesbare, nicht-UTF-8-, leere, zu große oder steuerzeichenhaltige Eingaben
@@ -378,12 +383,21 @@ bzw. Finalize-Apply, `--check` und Summary-Review (`curated`), auch ohne
 Korrekturbedarf (Skill §2b); keine Wrapper-Pflicht.
 
 **`--meeting-id`-Auflösung (Issue #190).** Mit `--workspace` und
-`--meeting-id` werden ausgelassene Pfade/Metadaten deterministisch aus dem
-eindeutigen `meetings.json`-Eintrag aufgelöst (gilt für Build und `--check`):
+`--meeting-id` greift die Register-Auflösung **genau dann, wenn mindestens eine
+der drei Pfadoptionen `--raw`/`--corrections`/`--out` fehlt**; sind alle drei
+explizit angegeben, gilt der Legacy-Explizitmodus und ausgelassene Metadaten
+(`--title`/`--date`/`--date-string`) bleiben leer (Header `title: ""`,
+`date: null`, `dateString: ""`). In der Register-Auflösung werden ausgelassene
+Pfade/Metadaten deterministisch aus dem eindeutigen `meetings.json`-Eintrag
+aufgelöst (gilt für Build und `--check`):
 `--raw` ← `transcript_raw_path`, `--out` ← `transcript_path`, `--title` ←
 `title`, `--date` ← Register-`date` (Epoch-Millisekunden) falls vorhanden, sonst
 `meeting_date` (ISO-Tag) falls vorhanden, sonst leer; `--date-string` ←
 Register-`dateString` falls vorhanden. Explizite CLI-Optionen gewinnen immer.
+Wird der Eintrag über `source.external_id`/Alias statt der stabilen ID getroffen,
+gilt die stabile `meeting_id` des Eintrags (`meeting_id`, sonst `id`) als
+effektive ID für Header, Delegation und `--check`; fehlt eine stabile ID und
+liefert die Treffer-ID keinen stabilen Namen, endet der Lauf Exit 2.
 `--corrections` ← explizite Option, sonst Standardpfad
 `<stem>.corrections.json` neben dem Raw (Stamm = Raw-Dateiname ohne
 `.transcript.raw.md`). Unbekannte/mehrdeutige Meeting-ID, beschädigtes oder
@@ -438,7 +452,10 @@ No-Clobber. `--check` bleibt rein lesend.
   Dateinamen-Stamm-Fallback (Issue #190):** Ohne explizites `--meeting-id` wird
   die ID aus dem führenden Frontmatter der `--out`-Datei gelesen (genau eine
   `meeting_id:`-Zeile, gültiger nicht-leerer JSON-String); fehlt sie, endet der
-  Lauf fail-closed mit Exit 2 und nennt `--meeting-id`. Eine zuvor gebaute
+  Lauf fail-closed mit Exit 2 und nennt `--meeting-id`. Die `--out`-Datei wird
+  dafür erst nach Containment-Prüfung gegen die kanonischen Data-Zones und mit
+  begrenztem, regulärem, linkfreiem Lesen (≤ 4 MiB) gelesen — übergroße oder
+  nicht-reguläre Ziele werden vor jedem Voll-Lesen abgewiesen. Eine zuvor gebaute
   Transkript-Datei mit `meeting_id:` im Frontmatter prüft daher ohne
   `--meeting-id` sauber. **`--workspace` ist für reines `--check` optional:**
   ohne `--workspace` werden `--raw`/`--corrections`/`--out` direkt aufgelöst
@@ -539,11 +556,16 @@ python skills/meeting-desk/scripts/meeting_preflight.py \
   `memory/references/topics/` und `memory/references/projects/` (max. 200
   Begriffe, max. 2000 Dateien, je Datei ≤ 1 MiB; Symlinks/Junctions werden
   übersprungen/abgewiesen, keine Duplikate).
-* **`data.evid_context`:** für den Meeting-Tag aus allen
+* **`data.evid_context`:** für den Meeting-Tag und -Monat aus allen
   `memory/evidence/**/YYYY-MM.md` (nur reguläre Dateien, max. 5000 Dateien, je
-  ≤ 4 MiB) die vorhandenen `### [EVID-YYYY-MM-DD-XX]`-IDs: `date`, `month`,
-  sortierte `entries` und `next_evid_id` als nächste freie zweistellige Sequenz
-  (`01`..`99`, sonst `100`).
+  ≤ 4 MiB): `date`, `month`, strukturierte `entries` (nur Meeting-Tag) und
+  `month_entries` (alle Einträge des Monats inkl. anderer Tage/Journale), jeweils
+  Objekte `{evid_id, journal (workspace-relativ), date, title, meeting_id}`;
+  `title` stammt aus `### [EVID-...] Besprechung "<title>"`, `meeting_id` aus der
+  `Quelle`-Zeile (`meeting_id: <id>`), deterministisch sortiert nach
+  `(evid_id, journal)`. `next_evid_id` ist die nächste freie zweistellige Sequenz
+  (`01`..`99`) für den Tag oder `null`, wenn keine freie Sequenz mehr existiert
+  (nie `100`).
 * **`data.open_tasks`:** ohne `--open-tasks` leer; sonst normalisierte Liste aus
   `{"tasks": [...]}` mit Pflichtfeldern `id`/`content` (nicht leere Strings),
   optionalen Textfeldern `due`/`description`/`project` (String oder `null`) und
@@ -610,8 +632,14 @@ python skills/meeting-desk/scripts/finalize_meeting.py \
   `--reviewed` gilt die `curated`-/Token-Regel des Summary-Seams.
 * **`data.evid`:** `"skipped"` ohne `--evid-input`; sonst `{evid_id, journal,
   changed}`. `--evid-id` muss `EVID-YYYY-MM-DD-NN` mit echtem Datumsteil gleich
-  `meeting_date` sein; ohne `--evid-id` wird die nächste freie Sequenz aus den
-  bestehenden `EVID-<meeting_date>-XX`-Einträgen aller
+  `meeting_date` sein und wird über **alle** Journale des Meeting-Monats geprüft
+  (Duplikat/abweichender Block derselben ID → Exit 2; identischer Block derselben
+  Meeting-ID in einem Journal → No-op mit dessen Journal). Ohne `--evid-id`
+  sucht ein Default-Lauf zuerst in allen Monatsjournalen nach einem Block der
+  stabilen `meeting_id` in der `Quelle`-Zeile: identischer frisch gerenderter
+  Block = No-op (`changed: false`, gleiche ID/Journal, keine Dateiänderung),
+  abweichender Block = Exit 2; ohne Treffer wird die nächste freie Sequenz aus
+  den bestehenden `EVID-<meeting_date>-XX`-Einträgen aller
   `memory/evidence/**/YYYY-MM.md` gewählt (keine freie Sequenz → Exit 2).
 * **`--evid-input`-Schema (≤ 1 MiB, striktes JSON-Objekt):**
   `{"decisions": ["..."], "participants": ["..."], "tags": ["..."],
@@ -635,13 +663,19 @@ python skills/meeting-desk/scripts/finalize_meeting.py \
   `project_slug`), danach folgen `--evid-input`-`tags` und optional `stichwort`
   ohne Duplikate. Ziel-Journal ist
   `memory/evidence/topics/<topic>/YYYY-MM.md` (Topic hat Vorrang) oder
-  `memory/evidence/projects/<project>/YYYY-MM.md`; ungemappte Meetings
-  verlangen ein explizites `--journal` (workspace-relativ, innerhalb
-  `memory/evidence/`, Endung `.md`). Ein bereits identischer Block derselben ID
-  ist ein No-op (`changed: false`, keine Dateiänderung); ein abweichender Block
-  derselben ID wird abgewiesen. Der Append ist atomar (`tempfile` +
-  `os.replace`) und verlangt, dass sich das Ziel-Journal seit dem Plan nicht
-  geändert hat.
+  `memory/evidence/projects/<project>/YYYY-MM.md`; der Journal-Dateiname muss
+  exakt `<YYYY-MM>.md` des Meeting-Monats sein, ungemappte Meetings verlangen
+  ein explizites `--journal` (workspace-relativ, innerhalb `memory/evidence/`).
+  Registrierte Artefaktpfade (`summary_path`/`transcript_path`/
+  `transcript_raw_path`) und Pfade aus `data/meeting-desk/ownership.json` werden
+  als Journal abgewiesen (Exit 2, keine Mutation). Ein bereits identischer Block
+  derselben ID ist ein No-op (`changed: false`, keine Dateiänderung); ein
+  abweichender Block derselben ID wird abgewiesen. Der Append ist atomar
+  (`tempfile` + `os.replace`) und verlangt, dass sich das Ziel-Journal seit dem
+  Plan nicht geändert hat.
+* **Modus-Optionen:** `--reviewed` ohne `--summary` sowie `--evid-id` oder
+  `--journal` ohne `--evid-input` werden mit Exit 2 vor jeder Planung/Mutation
+  abgewiesen.
 * **Fehlergrenzen:** fehlende/ungültige Korrekturen, Refs, überlappende
   Ersetzungen, ungültiges/fehlendes `raw`/`transcript`/`summary_path`,
   nicht-leere/falsche `--evid-input`-Struktur, ungültige `--evid-id`/`--journal`,

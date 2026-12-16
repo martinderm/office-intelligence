@@ -323,23 +323,39 @@ belong to the documented call.
   with exit 2. Build and `--init-template` still require `--workspace`; when
   `--workspace` is given the existing containment checks apply.
 * With `--workspace` and `--meeting-id`, omitted path/metadata options resolve for
-  build and `--check` from the unique `meetings.json` entry: `--raw` ←
-  `transcript_raw_path`, `--out` ← `transcript_path`, `--title` ← `title`,
-  `--date` ← register `date` (epoch ms) when present else `meeting_date` (ISO
-  day) when present else absent, `--date-string` ← register `dateString` when
-  present; explicit CLI options always win. `--corrections` is the explicit
-  option or the standard path `<stem>.corrections.json` next to the raw
-  transcript (stem = raw filename without `.transcript.raw.md`). Unknown or
-  ambiguous meeting IDs, malformed/legacy registers, missing required registered
-  paths and missing corrections files are fail-closed (exit 2) without
-  stem/slug guessing.
+  build and `--check` from the unique `meetings.json` entry **exactly when at
+  least one of the three path options `--raw`/`--corrections`/`--out` is
+  omitted**; with all three explicit, the legacy explicit mode keeps omitted
+  metadata empty (`title: ""`, `date: null`, `dateString: ""`). Resolution maps:
+  `--raw` ← `transcript_raw_path`, `--out` ← `transcript_path`, `--title` ←
+  `title`, `--date` ← register `date` (epoch ms) when present else `meeting_date`
+  (ISO day) when present else absent, `--date-string` ← register `dateString`
+  when present; explicit CLI options always win. When the entry is matched via
+  `source.external_id`/alias, the entry's stable `meeting_id` (else `id`) is the
+  effective ID for header, delegation and `--check`; an entry without a usable
+  stable ID is rejected (exit 2). `--corrections` is the explicit option or the
+  standard path `<stem>.corrections.json` next to the raw transcript (stem = raw
+  filename without `.transcript.raw.md`). Unknown or ambiguous meeting IDs,
+  malformed/legacy registers, missing required registered paths and missing
+  corrections files are fail-closed (exit 2) without stem/slug guessing. The
+  `--out` read for frontmatter resolution is containment-checked against the
+  canonical data zones and bounded to a regular, non-linked file ≤ 4 MiB before
+  decoding; oversized or non-regular targets are rejected (exit 2) without an
+  unbounded read.
 * The preflight (`meeting_preflight.py`, schema `meeting-preflight/1`) is a
-  read-only collector over the same register/evidence structures; the finalize
+  read-only collector over the same register/evidence structures; its
+  `evid_context` exposes structured `entries` (meeting day) and `month_entries`
+  (all month journals) with `{evid_id, journal, date, title, meeting_id}` and a
+  deterministic `next_evid_id` (`null` when `01`..`99` is exhausted). The finalize
   helper (`finalize_meeting.py`, schema `meeting-finalize/1`) validates
   corrections, runs builder build + byte-identical check with the real
   `corrections_count`/`unklar_count`, optionally publishes a summary
   (`reviewed` pass-through) and optionally inserts an idempotent EVID block into
-  the canonical monthly journal. Neither adds a new register schema or a new
+  the canonical monthly journal whose basename must equal `<meeting_date[:7]>.md`
+  and which must not be a registered artifact or ownership-record path; default
+  EVID ID allocation scans all month journals for an existing `Quelle`
+  `meeting_id` block (identical = no-op with existing ID/journal, differing =
+  rejection) and explicit IDs are checked across all day journals. Neither adds a new register schema or a new
   `content_status` value beyond the additive `curated`. The builder header's `date` is a builder-specific
 union (#52 P2): `null` when absent, the integer for epoch milliseconds, or a quoted
 ISO calendar day (`date: "2026-10-27"`) for a strict `YYYY-MM-DD` input, in which

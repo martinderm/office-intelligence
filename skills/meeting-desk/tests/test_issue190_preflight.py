@@ -122,18 +122,26 @@ class PreflightIssue190Case(unittest.TestCase):
         topic_journal.write_text(
             "# Monatsjournal 2026-10\n\n"
             "### [EVID-2026-10-21-01] Besprechung \"Erst\"\n"
-            "* **Datum:** 2026-10-21\n\n"
+            "* **Datum:** 2026-10-21\n"
+            "* **Quelle:** Meeting (`meeting_id: pre-1`, "
+            "`summary: memory/evidence/topics/alpha-topic/meetings/p.summary.md`)\n\n"
             "### [EVID-2026-10-21-02] Besprechung \"Zweit\"\n"
-            "* **Datum:** 2026-10-21\n\n"
+            "* **Datum:** 2026-10-21\n"
+            "* **Quelle:** Meeting (`meeting_id: pre-2`, "
+            "`summary: memory/evidence/topics/alpha-topic/meetings/p.summary.md`)\n\n"
             "### [EVID-2026-10-05-01] Besprechung \"Anderer Tag\"\n"
-            "* **Datum:** 2026-10-05\n",
+            "* **Datum:** 2026-10-05\n"
+            "* **Quelle:** Meeting (`meeting_id: pre-3`, "
+            "`summary: memory/evidence/topics/alpha-topic/meetings/p.summary.md`)\n",
             encoding="utf-8", newline="\n")
         project_journal = (self.root /
                            "memory/evidence/projects/beta-project/2026-10.md")
         project_journal.parent.mkdir(parents=True, exist_ok=True)
         project_journal.write_text(
             "### [EVID-2026-10-21-03] Besprechung \"Dritt\"\n"
-            "* **Datum:** 2026-10-21\n",
+            "* **Datum:** 2026-10-21\n"
+            "* **Quelle:** Meeting (`meeting_id: pre-4`, "
+            "`summary: memory/evidence/projects/beta-project/meetings/p.summary.md`)\n",
             encoding="utf-8", newline="\n")
         other_month = (self.root /
                        "memory/evidence/topics/alpha-topic/2026-11.md")
@@ -205,8 +213,34 @@ class PreflightSuccessTests(PreflightIssue190Case):
         evid = data["evid_context"]
         self.assertEqual(evid["date"], "2026-10-21")
         self.assertEqual(evid["month"], "2026-10")
-        self.assertEqual(sorted(evid["entries"]), [
-            "EVID-2026-10-21-01", "EVID-2026-10-21-02", "EVID-2026-10-21-03"])
+        self.assertEqual(
+            [item["evid_id"] for item in evid["entries"]],
+            ["EVID-2026-10-21-01", "EVID-2026-10-21-02", "EVID-2026-10-21-03"])
+        self.assertEqual(evid["entries"][0], {
+            "evid_id": "EVID-2026-10-21-01",
+            "journal": "memory/evidence/topics/alpha-topic/2026-10.md",
+            "date": "2026-10-21",
+            "title": "Erst",
+            "meeting_id": "pre-1",
+        })
+        self.assertEqual(evid["entries"][2], {
+            "evid_id": "EVID-2026-10-21-03",
+            "journal": "memory/evidence/projects/beta-project/2026-10.md",
+            "date": "2026-10-21",
+            "title": "Dritt",
+            "meeting_id": "pre-4",
+        })
+        month_ids = [item["evid_id"] for item in evid["month_entries"]]
+        self.assertEqual(month_ids, [
+            "EVID-2026-10-05-01", "EVID-2026-10-21-01",
+            "EVID-2026-10-21-02", "EVID-2026-10-21-03"])
+        self.assertEqual(evid["month_entries"][0], {
+            "evid_id": "EVID-2026-10-05-01",
+            "journal": "memory/evidence/topics/alpha-topic/2026-10.md",
+            "date": "2026-10-05",
+            "title": "Anderer Tag",
+            "meeting_id": "pre-3",
+        })
         self.assertEqual(evid["next_evid_id"], "EVID-2026-10-21-04")
         self.assertEqual(data["open_tasks"], [])
 
@@ -239,6 +273,7 @@ class PreflightSuccessTests(PreflightIssue190Case):
         self.assertEqual(data["evid_context"]["date"], "2026-10-21")
         self.assertEqual(data["evid_context"]["month"], "2026-10")
         self.assertEqual(data["evid_context"]["entries"], [])
+        self.assertEqual(data["evid_context"]["month_entries"], [])
         self.assertEqual(data["evid_context"]["next_evid_id"],
                          "EVID-2026-10-21-01")
         self.assertEqual(data["open_tasks"], [
@@ -262,6 +297,26 @@ class PreflightSuccessTests(PreflightIssue190Case):
         self.assertEqual(envelope["data"]["registry"]["status"], "registered")
         self.assertEqual(envelope["data"]["registry"]["entry"]["meeting_id"],
                          entry["meeting_id"])
+        self.assertEqual(snapshot_files(self.root), before)
+
+    def test_evid_context_next_id_is_null_when_day_sequence_is_full(self):
+        lines = ["# Monatsjournal 2026-10", ""]
+        for number in range(1, 100):
+            lines.extend([
+                f'### [EVID-2026-10-21-{number:02d}] Besprechung "E{number}"',
+                "* **Datum:** 2026-10-21", ""])
+        journal = self.root / "memory/evidence/topics/alpha-topic/2026-10.md"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        journal.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+        before = snapshot_files(self.root)
+        code, envelope, stderr = self.call([
+            "--workspace", str(self.root), "--meeting-id", "ticnote-new-full",
+            "--detail-json", str(self.detail_path), "--date", "2026-10-21"])
+        self.assertEqual(code, 0, stderr)
+        self.assertTrue(envelope["success"], envelope)
+        evid = envelope["data"]["evid_context"]
+        self.assertEqual(len(evid["entries"]), 99)
+        self.assertIsNone(evid["next_evid_id"])
         self.assertEqual(snapshot_files(self.root), before)
 
     def test_entity_candidates_are_bounded_and_deduplicated(self):

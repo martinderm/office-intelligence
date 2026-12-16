@@ -398,6 +398,25 @@ class PublishSummaryCliTests(IngestCliCase):
                 self.assert_rejected(code, envelope)
                 self.assertEqual(snapshot_files(self.root), before)
 
+    def test_mode_irrelevant_flags_are_rejected_without_mutation(self):
+        summary = self.write_summary_file()
+        before = snapshot_files(self.root)
+        cases = {
+            "retitle-reviewed": self.retitle_args("Neu", "--reviewed"),
+            "retitle-summary": self.retitle_args("Neu", "--summary", str(summary)),
+            "publish-title": self.publish_args(summary, "--title", "Andere"),
+            "publish-transcript": self.publish_args(
+                summary, "--transcript", str(self.root / self.transcript_rel)),
+            "retitle-topic": self.retitle_args("Neu", "--topic", "catalogue-topic"),
+            "publish-raw": self.publish_args(
+                summary, "--raw", str(self.root / self.raw_rel)),
+        }
+        for label, args in cases.items():
+            with self.subTest(label=label):
+                code, envelope, _ = self.call(args)
+                self.assert_rejected(code, envelope)
+                self.assertEqual(snapshot_files(self.root), before)
+
     def test_open_journal_returns_recovery_required_exit_three(self):
         summary = self.write_summary_file()
         self.journal_dir().mkdir(parents=True, exist_ok=True)

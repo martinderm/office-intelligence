@@ -271,7 +271,7 @@ class FinalizeSuccessTests(FinalizeIssue190Case):
         self.assertTrue(journal_text.startswith(existing_journal))
         block = (
             "### [EVID-2026-10-18-02] Besprechung \"Synthetic fractional duration\"\n"
-            "* **Datum:** 2026-10-18T17:45:10.250Z\n"
+            "* **Datum:** 2026-10-18T17:45:10.25Z\n"
             "* **Teilnehmer:** Robin Example, Alex Example\n"
             f"* **Quelle:** Meeting (`meeting_id: {self.meeting_id}`, "
             f"`summary: {self.summary_rel}`)\n"
@@ -446,6 +446,157 @@ class FinalizeEvidTests(FinalizeIssue190Case):
         text = target.read_text(encoding="utf-8")
         self.assertIn("### [EVID-2026-10-18-01] Besprechung", text)
         self.assertIn("- Unmapped-Beschluss", text)
+
+    def test_default_evid_rerun_is_idempotent_and_changed_input_rejects(self):
+        self.prepare()
+        journal_rel = "memory/evidence/topics/catalogue-topic/2026-10.md"
+        journal = self.root / journal_rel
+        evid_input = self.write_evid_input(decisions=["Beschluss A"])
+        lease = self.acquire()
+        args = ["--apply", "--lease-id", lease, "--evid-input", str(evid_input)]
+        code, envelope, stderr = self.call(*args)
+        self.assertEqual(code, 0, f"{stderr} {envelope}")
+        self.assert_finalize_success(code, envelope)
+        self.assertEqual(envelope["data"]["evid"]["evid_id"], "EVID-2026-10-18-01")
+        self.assertEqual(envelope["data"]["evid"]["journal"], journal_rel)
+        self.assertIs(envelope["data"]["evid"]["changed"], True)
+        first_bytes = journal.read_bytes()
+        first_snapshot = snapshot_files(self.root)
+
+        code, envelope, stderr = self.call(*args)
+        self.assertEqual(code, 0, f"{stderr} {envelope}")
+        self.assert_finalize_success(code, envelope)
+        self.assertEqual(envelope["data"]["evid"]["evid_id"], "EVID-2026-10-18-01")
+        self.assertEqual(envelope["data"]["evid"]["journal"], journal_rel)
+        self.assertIs(envelope["data"]["evid"]["changed"], False)
+        self.assertEqual(journal.read_bytes(), first_bytes)
+        self.assertEqual(snapshot_files(self.root), first_snapshot)
+
+        changed_input = self.write_evid_input(decisions=["Ganz anderer Beschluss"],
+                                              name="evid-changed.json")
+        conflict_before = snapshot_files(self.root)
+        code, envelope, _ = self.call(
+            "--apply", "--lease-id", lease, "--evid-input", str(changed_input))
+        self.assertEqual(code, 2, envelope)
+        self.assert_envelope(envelope)
+        self.assertFalse(envelope["success"])
+        self.assertEqual(journal.read_bytes(), first_bytes)
+        self.assertEqual(snapshot_files(self.root), conflict_before)
+
+    def test_default_evid_id_avoids_ids_in_other_day_journals(self):
+        self.prepare()
+        self.write_journal(
+            "memory/evidence/projects/catalogue-project/2026-10.md",
+            "### [EVID-2026-10-18-01] Besprechung \"Anderes Projekt\"\n"
+            "* **Datum:** 2026-10-18\n")
+        self.write_journal(
+            "memory/evidence/meetings/unrouted/2026-10.md",
+            "### [EVID-2026-10-18-02] Besprechung \"Unrouted\"\n"
+            "* **Datum:** 2026-10-18\n")
+        evid_input = self.write_evid_input(decisions=["Freigabe"])
+        lease = self.acquire()
+        code, envelope, _ = self.call(
+            "--apply", "--lease-id", lease, "--evid-input", str(evid_input))
+        self.assertEqual(code, 0, envelope)
+        self.assert_finalize_success(code, envelope)
+        self.assertEqual(envelope["data"]["evid"]["evid_id"], "EVID-2026-10-18-03")
+
+    def test_explicit_evid_id_cross_journal_collision_and_identical_noop(self):
+        self.prepare()
+        evid_input = self.write_evid_input(decisions=["Beschluss"])
+        lease = self.acquire()
+        evid_id = "EVID-2026-10-18-05"
+        other_rel = "memory/evidence/projects/catalogue-project/2026-10.md"
+        other = self.write_journal(
+            other_rel,
+            f"### [{evid_id}] Besprechung \"Fremd\"\n"
+            "* **Datum:** 2026-10-18\n"
+            "* **Quelle:** Meeting (`meeting_id: other-meeting`, `summary: x`)\n")
+        before = snapshot_files(self.root)
+        code, envelope, _ = self.call(
+            "--apply", "--lease-id", lease, "--evid-input", str(evid_input),
+            "--evid-id", evid_id)
+        self.assertEqual(code, 2, envelope)
+        self.assert_envelope(envelope)
+        self.assertFalse(envelope["success"])
+        self.assertEqual(snapshot_files(self.root), before)
+        self.assertEqual(other.read_text(encoding="utf-8").count(evid_id), 1)
+
+        other.unlink()
+        target_rel = "memory/evidence/topics/catalogue-topic/2026-10.md"
+        target = self.root / target_rel
+        code, envelope, _ = self.call(
+            "--apply", "--lease-id", lease, "--evid-input", str(evid_input),
+            "--evid-id", evid_id)
+        self.assertEqual(code, 0, envelope)
+        self.assert_finalize_success(code, envelope)
+        self.assertEqual(envelope["data"]["evid"]["journal"], target_rel)
+        first_bytes = target.read_bytes()
+        moved = self.root / other_rel
+        moved.parent.mkdir(parents=True, exist_ok=True)
+        moved.write_bytes(first_bytes)
+        target.unlink()
+
+        code, envelope, _ = self.call(
+            "--apply", "--lease-id", lease, "--evid-input", str(evid_input),
+            "--evid-id", evid_id)
+        self.assertEqual(code, 0, envelope)
+        self.assert_finalize_success(code, envelope)
+        self.assertEqual(envelope["data"]["evid"]["evid_id"], evid_id)
+        self.assertEqual(envelope["data"]["evid"]["journal"], other_rel)
+        self.assertIs(envelope["data"]["evid"]["changed"], False)
+        self.assertEqual(moved.read_bytes(), first_bytes)
+        self.assertFalse(target.exists())
+
+    def test_journal_path_must_be_canonical_month_and_not_registered_artifact(self):
+        self.prepare(topic=None, project=None)
+        evid_input = self.write_evid_input(decisions=["Beschluss"])
+        lease = self.acquire()
+        base_args = ["--apply", "--lease-id", lease, "--evid-input", str(evid_input)]
+
+        owned_journal_rel = "memory/evidence/meetings/unrouted/2026-10.md"
+        ownership = json.loads(self.ownership_path.read_text(encoding="utf-8"))
+        ownership["files"].append({
+            "path": owned_journal_rel, "meeting_id": self.meeting_id,
+            "sha256": "0" * 64, "bytes": 1, "kind": "summary",
+            "writer_version": "meeting-desk/1",
+            "written_at": "2026-10-21T00:00:00Z"})
+        self.ownership_path.write_text(
+            json.dumps(ownership, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8", newline="\n")
+        cases = {
+            "summary-path": self.summary_rel,
+            "transcript-path": self.transcript_rel,
+            "raw-path": self.raw_rel,
+            "ownership-path": owned_journal_rel,
+            "wrong-month": "memory/evidence/meetings/unrouted/2026-11.md",
+            "non-monthly": "memory/evidence/meetings/unrouted/notes.md",
+        }
+        before = snapshot_files(self.root)
+        for label, journal in cases.items():
+            with self.subTest(label=label):
+                code, envelope, _ = self.call(*base_args, "--journal", journal)
+                self.assertEqual(code, 2, envelope)
+                self.assert_envelope(envelope)
+                self.assertFalse(envelope["success"])
+                self.assertEqual(snapshot_files(self.root), before)
+
+    def test_mode_irrelevant_flags_are_rejected_without_mutation(self):
+        self.prepare()
+        journal_rel = "memory/evidence/topics/catalogue-topic/2026-10.md"
+        before = snapshot_files(self.root)
+        cases = {
+            "reviewed-without-summary": ("--reviewed",),
+            "evid-id-without-input": ("--evid-id", "EVID-2026-10-18-01"),
+            "journal-without-input": ("--journal", journal_rel),
+        }
+        for label, extra in cases.items():
+            with self.subTest(label=label):
+                code, envelope, _ = self.call(*extra)
+                self.assertEqual(code, 2, envelope)
+                self.assert_envelope(envelope)
+                self.assertFalse(envelope["success"])
+                self.assertEqual(snapshot_files(self.root), before)
 
 
 class FinalizeFailClosedTests(FinalizeIssue190Case):

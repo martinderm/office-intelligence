@@ -40,7 +40,10 @@ MAX_JOURNAL_FILE_BYTES = 4 * 1024 * 1024
 MAX_JOURNAL_FILES = 5000
 
 _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
-_EVID_HEADER = re.compile(r"^### \[(EVID-([0-9]{4}-[0-9]{2}-[0-9]{2})-([0-9]{2}))\]", re.M)
+_EVID_HEADER = re.compile(
+    r"(?m)^### \[(EVID-([0-9]{4}-[0-9]{2}-[0-9]{2})-([0-9]{2}))\][^\n]*$")
+_EVID_TITLE = re.compile(r'^### \[[^\]]+\] Besprechung "(.*)"\Z')
+_QUELLE_MEETING_ID = re.compile(r"`meeting_id: ([^`]*)`")
 
 _WRITER: Any = None
 
@@ -264,6 +267,25 @@ def _entity_candidates(root: Path) -> list[dict[str, Any]]:
     return [{"term": term, "sources": sources} for term, sources in candidates.items()]
 
 
+def _evid_entry(evid_id: str, entry_date: str, header_line: str, block: str,
+                journal: str) -> dict[str, Any]:
+    title_match = _EVID_TITLE.match(header_line)
+    meeting_id = None
+    for line in block.splitlines():
+        if line.startswith("* **Quelle:**"):
+            quelle = _QUELLE_MEETING_ID.search(line)
+            if quelle:
+                meeting_id = quelle.group(1)
+            break
+    return {
+        "evid_id": evid_id,
+        "journal": journal,
+        "date": entry_date,
+        "title": title_match.group(1) if title_match else None,
+        "meeting_id": meeting_id,
+    }
+
+
 def _evid_context(root: Path, day: str) -> dict[str, Any]:
     month = day[:7]
     evidence = root / "memory/evidence"
@@ -283,23 +305,40 @@ def _evid_context(root: Path, day: str) -> dict[str, Any]:
                 continue
             if stat.S_ISREG(path_info.st_mode) and not stat.S_ISLNK(path_info.st_mode):
                 files.append(path)
-    found: set[str] = set()
+    day_entries: list[dict[str, Any]] = []
+    month_entries: list[dict[str, Any]] = []
     for path in files:
+        journal = path.relative_to(root).as_posix()
         raw = _read_bounded(path, MAX_JOURNAL_FILE_BYTES,
-                            f"monthly journal {path.relative_to(root).as_posix()}")
+                            f"monthly journal {journal}")
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
-            raise ValueError(
-                f"monthly journal {path.relative_to(root).as_posix()} is not valid UTF-8") from None
-        for match in _EVID_HEADER.finditer(text):
-            if match.group(2) == day:
-                found.add(match.group(1))
-    entries = sorted(found)
-    used = {int(item.rsplit("-", 1)[1]) for item in entries}
-    next_number = next((number for number in range(1, 100) if number not in used), 100)
-    next_id = f"EVID-{day}-{next_number:02d}"
-    return {"date": day, "month": month, "entries": entries, "next_evid_id": next_id}
+            raise ValueError(f"monthly journal {journal} is not valid UTF-8") from None
+        matches = list(_EVID_HEADER.finditer(text))
+        for index, match in enumerate(matches):
+            evid_id = match.group(1)
+            entry_date = match.group(2)
+            if not evid_id.startswith(f"EVID-{month}-"):
+                continue
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+            block = text[match.start():end]
+            recorded = _evid_entry(evid_id, entry_date, match.group(0), block, journal)
+            month_entries.append(recorded)
+            if entry_date == day:
+                day_entries.append(dict(recorded))
+    day_entries.sort(key=lambda item: (item["evid_id"], item["journal"]))
+    month_entries.sort(key=lambda item: (item["evid_id"], item["journal"]))
+    used = {int(item["evid_id"].rsplit("-", 1)[1]) for item in day_entries}
+    next_number = next((number for number in range(1, 100) if number not in used), None)
+    next_id = f"EVID-{day}-{next_number:02d}" if next_number is not None else None
+    return {
+        "date": day,
+        "month": month,
+        "entries": day_entries,
+        "month_entries": month_entries,
+        "next_evid_id": next_id,
+    }
 
 
 def _open_tasks(path_value: str | None) -> list[dict[str, Any]]:

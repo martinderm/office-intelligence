@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-from datetime import datetime, timezone
 import hashlib
 import importlib.util
 import json
@@ -154,15 +153,6 @@ def corrections_path_for_raw(raw_relative: str) -> str:
     return (raw.parent / f"{stem}.corrections.json").as_posix()
 
 
-def _epoch_ms(utc: str | None) -> int | None:
-    if not utc:
-        return None
-    parsed = datetime.fromisoformat(utc.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return int(round(parsed.timestamp() * 1000))
-
-
 def _title_slug(title: str) -> str:
     text = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")
     return text[:60].strip("-") or "meeting"
@@ -177,10 +167,12 @@ def seed_writer_workspace(root: Path, record: dict, *, topic_slug: str | None = 
     byte-for-byte so the sanctioned writer/builder publication seams accept them.
     """
     meeting_id = record["meeting_id"]
+    normalized = load_writer().validate_record(record)
+    record = normalized
     title = record["title"]
     meeting_date = record["start"]["calendar_date"]
     date_string = record["start"]["utc"]
-    date_ms = _epoch_ms(date_string)
+    date_ms = record["start"]["epoch_ms"]
     if topic_slug:
         directory = f"memory/evidence/topics/{topic_slug}/meetings"
         classified, classification_basis = True, ["operator-choice"]

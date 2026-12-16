@@ -40,6 +40,7 @@ _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}\Z")
 _EVID_ID = re.compile(r"EVID-([0-9]{4}-[0-9]{2}-[0-9]{2})-([0-9]{2})\Z")
 _EVID_HEADER = re.compile(
     r"(?m)^### \[(EVID-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2})\][^\n]*(?:\n|$)")
+_QUELLE_MEETING_ID = re.compile(r"`meeting_id: ([^`]*)`")
 
 _WRITER: Any = None
 _BUILDER: Any = None
@@ -204,7 +205,7 @@ def _read_evid_input(path_value: str) -> dict[str, Any]:
             "tags": tags, "stichwort": stichwort}
 
 
-def _safe_journal_relative(value: object) -> str:
+def _safe_journal_relative(value: object, month: str) -> str:
     writer = _writer()
     try:
         parts = writer._safe_relative(value, "journal path")
@@ -214,14 +215,38 @@ def _safe_journal_relative(value: object) -> str:
     if not (text.startswith("memory/evidence/") and text.endswith(".md")):
         raise _Reject("journal path must be a workspace-relative path inside "
                       "memory/evidence/ ending in .md")
+    if parts.name != f"{month}.md":
+        raise _Reject(f"journal path basename must be {month}.md for the meeting month")
     return text
 
 
-def _collect_evid_ids(workspace: Path, day: str) -> set[str]:
+def _reject_protected_journal(workspace: Path, journal_rel: str) -> None:
     writer = _writer()
-    month = day[:7]
+    try:
+        _register, entries, _raw = writer._read_register(workspace)
+    except writer._Reject as exc:
+        raise _Reject(str(exc)) from None
+    for entry in entries:
+        for key in ("summary_path", "transcript_path", "transcript_raw_path"):
+            if entry.get(key) == journal_rel:
+                raise _Reject("journal path is a registered artifact path; refusing to "
+                              "append EVID")
+    try:
+        ownership_raw = writer._read_json_file(
+            workspace, writer._OWNERSHIP, writer.MAX_REGISTER_BYTES,
+            "ownership record")[0]
+        ownership = writer._ownership_document(ownership_raw)
+    except writer._Reject as exc:
+        raise _Reject(str(exc)) from None
+    if any(item.get("path") == journal_rel for item in ownership["files"]):
+        raise _Reject("journal path is present in the writer ownership record; "
+                      "refusing to append EVID")
+
+
+def _month_blocks(workspace: Path, month: str) -> list[tuple[str, str, str]]:
+    writer = _writer()
     evidence = workspace / "memory/evidence"
-    found: set[str] = set()
+    found: list[tuple[str, str, str]] = []
     try:
         info = evidence.lstat()
     except OSError:
@@ -240,6 +265,7 @@ def _collect_evid_ids(workspace: Path, day: str) -> set[str]:
         if stat.S_ISREG(path_info.st_mode) and not stat.S_ISLNK(path_info.st_mode):
             files.append(path)
     for path in files:
+        relative = path.relative_to(workspace).as_posix()
         try:
             raw = writer._read_bytes(path, writer.MAX_REGISTER_BYTES, "monthly journal")
         except writer._Reject as exc:
@@ -249,14 +275,21 @@ def _collect_evid_ids(workspace: Path, day: str) -> set[str]:
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
-            raise _Reject(f"monthly journal {path.relative_to(workspace).as_posix()} "
-                          "is not valid UTF-8") from None
-        for match in _EVID_HEADER.finditer(text):
-            evid_id = match.group(1)
-            day_part = evid_id[len("EVID-"):-len("-01")]
-            if evid_id.startswith(f"EVID-{day}-"):
-                found.add(evid_id)
+            raise _Reject(f"monthly journal {relative} is not valid UTF-8") from None
+        for evid_id, chunks in _evid_blocks(text).items():
+            if evid_id.startswith(f"EVID-{month}-"):
+                for chunk in chunks:
+                    found.append((relative, evid_id, chunk))
+    found.sort(key=lambda item: (item[1], item[0]))
     return found
+
+
+def _block_meeting_id(block: str) -> str | None:
+    for line in block.splitlines():
+        if line.startswith("* **Quelle:**"):
+            match = _QUELLE_MEETING_ID.search(line)
+            return match.group(1) if match else None
+    return None
 
 
 def _evid_blocks(text: str) -> dict[str, list[str]]:
@@ -367,6 +400,13 @@ def _write_journal_atomic(writer: Any, workspace: Path, journal_rel: str,
 def _execute(args: Any) -> tuple[dict[str, Any], int]:
     if args.dry_run and args.apply:
         raise _Reject("--dry-run and --apply are mutually exclusive")
+    if args.reviewed and not args.summary:
+        raise _Reject("--reviewed requires --summary")
+    if not args.evid_input:
+        if args.evid_id is not None:
+            raise _Reject("--evid-id requires --evid-input")
+        if args.journal is not None:
+            raise _Reject("--journal requires --evid-input")
     mode = "apply" if args.apply else "dry-run"
     if not args.workspace:
         raise _Reject("--workspace is required")
@@ -548,16 +588,17 @@ def _execute(args: Any) -> tuple[dict[str, Any], int]:
         project_slug = entry.get("project_slug")
         if isinstance(topic_slug, str) and topic_slug:
             journal_rel = _safe_journal_relative(
-                f"memory/evidence/topics/{topic_slug}/{month}.md")
+                f"memory/evidence/topics/{topic_slug}/{month}.md", month)
         elif isinstance(project_slug, str) and project_slug:
             journal_rel = _safe_journal_relative(
-                f"memory/evidence/projects/{project_slug}/{month}.md")
+                f"memory/evidence/projects/{project_slug}/{month}.md", month)
         else:
             if not args.journal:
                 raise _Reject("an unmapped meeting requires an explicit --journal path "
                               "inside memory/evidence/")
-            journal_rel = _safe_journal_relative(args.journal)
-        evid_journal_rel = journal_rel
+            journal_rel = _safe_journal_relative(args.journal, month)
+        _reject_protected_journal(workspace, journal_rel)
+        target_journal_rel = journal_rel
         try:
             journal_target = writer._safe_target(workspace, journal_rel, "journal path")
             existing_bytes = writer._read_bytes(journal_target, writer.MAX_REGISTER_BYTES,
@@ -572,6 +613,8 @@ def _execute(args: Any) -> tuple[dict[str, Any], int]:
             except UnicodeDecodeError:
                 raise _Reject("the target journal is not valid UTF-8") from None
         evid_planned_bytes = existing_bytes
+        month_blocks = _month_blocks(workspace, month)
+        existing_match: tuple[str, str] | None = None
         if args.evid_id is not None:
             if not isinstance(args.evid_id, str) or not _EVID_ID.match(args.evid_id):
                 raise _Reject("--evid-id must match EVID-YYYY-MM-DD-NN")
@@ -580,28 +623,49 @@ def _execute(args: Any) -> tuple[dict[str, Any], int]:
             if id_day != meeting_date:
                 raise _Reject("--evid-id date must match the meeting_date")
             evid_id_value = args.evid_id
+            id_matches = [(rel, blk) for rel, eid, blk in month_blocks
+                          if eid == evid_id_value]
+            if len(id_matches) > 1:
+                raise _Reject(f"EVID ID {evid_id_value} exists more than once; "
+                              "refusing duplicate")
+            if id_matches:
+                existing_match = id_matches[0]
         else:
-            used_ids = _collect_evid_ids(workspace, meeting_date)
-            used_sequences = {int(item.rsplit("-", 1)[1]) for item in used_ids
-                              if item.startswith(f"EVID-{meeting_date}-")}
-            number = next((n for n in range(1, 100) if n not in used_sequences), None)
-            if number is None:
-                raise _Reject("no free EVID sequence remains for the meeting_date")
-            evid_id_value = f"EVID-{meeting_date}-{number:02d}"
+            meeting_blocks = [(rel, eid, blk) for rel, eid, blk in month_blocks
+                              if _block_meeting_id(blk) == stable_id]
+            if len(meeting_blocks) > 1:
+                raise _Reject("the meeting already has more than one EVID block; "
+                              "refusing ambiguous update")
+            if meeting_blocks:
+                existing_rel, existing_id, existing_block = meeting_blocks[0]
+                id_match = _EVID_ID.match(existing_id)
+                if not id_match or id_match.group(1) != meeting_date:
+                    raise _Reject("existing EVID block for the meeting has a mismatching date")
+                evid_id_value = existing_id
+                existing_match = (existing_rel, existing_block)
+            else:
+                used_ids = {eid for _rel, eid, _blk in month_blocks
+                            if eid.startswith(f"EVID-{meeting_date}-")}
+                used_sequences = {int(item.rsplit("-", 1)[1]) for item in used_ids}
+                number = next((n for n in range(1, 100) if n not in used_sequences), None)
+                if number is None:
+                    raise _Reject("no free EVID sequence remains for the meeting_date")
+                evid_id_value = f"EVID-{meeting_date}-{number:02d}"
         block, _tags, _stable = _render_evid(
             entry, summary_rel, meeting_date, evid_id_value, evid_input,
             corrections_count, unklar_count)
         evid_block = block
-        existing_blocks = _evid_blocks(existing_text).get(evid_id_value, [])
-        if existing_blocks:
-            if all(item == block for item in existing_blocks):
-                evid_changed = False
-            else:
+        if existing_match is not None:
+            existing_rel, existing_block = existing_match
+            if _block_meeting_id(existing_block) != stable_id or existing_block != block:
                 raise _Reject(f"existing EVID block for {evid_id_value} differs; "
                               "refusing to overwrite")
+            evid_journal_rel = existing_rel
+            evid_changed = False
         else:
+            evid_journal_rel = target_journal_rel
             evid_changed = True
-        evid_plan = {"evid_id": evid_id_value, "journal": journal_rel,
+        evid_plan = {"evid_id": evid_id_value, "journal": evid_journal_rel,
                      "changed": evid_changed}
 
     transcript_plan = {

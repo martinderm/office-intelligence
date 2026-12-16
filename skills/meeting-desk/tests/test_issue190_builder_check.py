@@ -234,6 +234,47 @@ class BuilderCheckTests(BuilderIssue190Case):
         self.assertIn("--workspace", envelope["message"])
         self.assertEqual(snapshot_files(self.root), before)
 
+    def test_explicit_all_paths_keep_legacy_empty_metadata(self):
+        self.build_explicit()
+        self.assertEqual(self.header_line("title:"), 'title: ""')
+        self.assertEqual(self.header_line("date:"), "date: null")
+        self.assertEqual(self.header_line("dateString:"), 'dateString: ""')
+
+        code, envelope, stderr = self.call(self.resolution_build_args())
+        self.assertEqual(code, 0, f"{stderr} {envelope}")
+        self.assertTrue(envelope["success"], envelope)
+        self.assertEqual(
+            self.header_line("title:"),
+            f"title: {json.dumps(self.entry['title'], ensure_ascii=False)}")
+        self.assertEqual(self.header_line("date:"), f"date: {self.entry['date']}")
+        self.assertEqual(
+            self.header_line("dateString:"),
+            f"dateString: {json.dumps(self.entry['dateString'], ensure_ascii=False)}")
+
+    def test_check_out_frontmatter_read_is_contained_and_bounded(self):
+        prefix = f"---\nmeeting_id: {json.dumps(self.meeting_id)}\n---\n\n".encode()
+        oversize = self.root / "data/oversize.transcript.md"
+        oversize.write_bytes(prefix + b"x" * (4 * 1024 * 1024 + 1))
+        before = snapshot_files(self.root)
+        code, envelope, _ = self.call([
+            "--workspace", str(self.root), "--raw", str(self.raw),
+            "--corrections", str(self.corr), "--out", str(oversize), "--check"])
+        self.assertEqual(code, 2, envelope)
+        self.assert_envelope(envelope)
+        self.assertFalse(envelope["success"])
+        self.assertIn("--meeting-id", envelope["message"])
+        self.assertEqual(snapshot_files(self.root), before)
+
+        directory = self.root / "data/out-directory"
+        directory.mkdir()
+        code, envelope, _ = self.call([
+            "--workspace", str(self.root), "--raw", str(self.raw),
+            "--corrections", str(self.corr), "--out", str(directory), "--check"])
+        self.assertEqual(code, 2, envelope)
+        self.assert_envelope(envelope)
+        self.assertFalse(envelope["success"])
+        self.assertIn("--meeting-id", envelope["message"])
+
 
 class BuilderMeetingIdResolutionTests(BuilderIssue190Case):
     def test_register_resolution_builds_and_checks_with_canonical_metadata(self):
@@ -305,6 +346,32 @@ class BuilderMeetingIdResolutionTests(BuilderIssue190Case):
             *overrides, "--out", str(copy)))
         self.assertEqual(code, 1, envelope)
         self.assertTrue(envelope["data"]["drift"])
+
+    def test_external_id_alias_resolves_to_stable_meeting_id(self):
+        external = self.entry["source"]["external_id"]
+        self.assertNotEqual(external, self.meeting_id)
+        args = ["--workspace", str(self.root), "--meeting-id", external,
+                "--lease-id", self.acquire(), "--workspace-lock-root",
+                str(self.lock_root)]
+        code, envelope, stderr = self.call(args)
+        self.assertEqual(code, 0, f"{stderr} {envelope}")
+        self.assert_envelope(envelope)
+        self.assertTrue(envelope["success"], envelope)
+        self.assertEqual(
+            self.header_line("meeting_id:"),
+            f"meeting_id: {json.dumps(self.meeting_id, ensure_ascii=False)}")
+        self.assertEqual(
+            self.header_line("title:"),
+            f"title: {json.dumps(self.entry['title'], ensure_ascii=False)}")
+
+        before = snapshot_files(self.root)
+        code, envelope, stderr = self.call([
+            "--workspace", str(self.root), "--meeting-id", external, "--check"])
+        self.assertEqual(code, 0, stderr)
+        self.assert_envelope(envelope)
+        self.assertTrue(envelope["success"], envelope)
+        self.assertFalse(envelope["data"]["drift"])
+        self.assertEqual(snapshot_files(self.root), before)
 
     def test_resolution_failures_are_fail_closed_with_exit_two(self):
         original_register = self.register_path.read_bytes()

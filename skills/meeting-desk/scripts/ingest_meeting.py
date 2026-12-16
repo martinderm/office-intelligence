@@ -1013,19 +1013,6 @@ def _review_state(record: dict, status: str, changed: bool,
     return bool(reasons), reason
 
 
-def _same_utc_instant(left: object, right: str) -> bool:
-    if not isinstance(left, str):
-        return False
-    try:
-        parsed_left = datetime.fromisoformat(left.replace("Z", "+00:00"))
-        parsed_right = datetime.fromisoformat(right.replace("Z", "+00:00"))
-    except ValueError:
-        return False
-    if parsed_left.tzinfo is None or parsed_right.tzinfo is None:
-        return False
-    return parsed_left.astimezone(timezone.utc) == parsed_right.astimezone(timezone.utc)
-
-
 def _preserve(entry: dict | None, key: str, value: object) -> object:
     """Keep an existing value when the record carries no new information."""
     if entry is None:
@@ -1053,14 +1040,7 @@ def _project_entry(record: dict, existing: dict | None, routing: dict, paths: di
     entry["title"] = record["title"]
     if record["start"]["utc"] is not None:
         entry["date"] = record["start"]["epoch_ms"]
-        date_string = record["start"]["utc"]
-        if (existing is not None
-                and existing.get("date") == record["start"]["epoch_ms"]
-                and _same_utc_instant(existing.get("dateString"), date_string)):
-            # Preserve an equivalent registered representation byte-for-byte:
-            # an unchanged reingest is a no-op even for fractional-zero forms.
-            date_string = existing["dateString"]
-        entry["dateString"] = date_string
+        entry["dateString"] = record["start"]["utc"]
         entry["start_estimated"] = bool(record["start"]["estimated"])
     elif existing is not None and ("date" in existing or "dateString" in existing):
         # Legacy time values are preserved, never parsed or normalized by a
@@ -2810,15 +2790,32 @@ def _run(argv: list[str] | None = None) -> tuple[dict, int]:
         if args.publish_summary and args.retitle:
             raise _Reject("--publish-summary and --retitle are mutually exclusive")
         mode = "--publish-summary" if args.publish_summary else "--retitle"
-        conflicting = [
-            name for name, active in (
-                ("--record", args.record is not None),
-                ("--local", args.local),
-                ("--inspect", args.inspect),
-                ("--recover", args.recover),
-                ("--capabilities", args.capabilities),
-            ) if active
-        ]
+        shared_conflicts = (
+            ("--record", args.record is not None),
+            ("--local", args.local),
+            ("--inspect", args.inspect),
+            ("--recover", args.recover),
+            ("--capabilities", args.capabilities),
+            ("--transcript", args.transcript is not None),
+            ("--raw", args.raw is not None),
+            ("--date", args.date is not None),
+            ("--start-utc", args.start_utc is not None),
+            ("--duration", args.duration is not None),
+            ("--participants", args.participants is not None),
+            ("--rewrite-frontmatter", args.rewrite_frontmatter),
+            ("--topic", args.topic is not None),
+            ("--project", args.project is not None),
+            ("--event", args.event is not None),
+            ("--apply-plan", args.apply_plan is not None),
+        )
+        mode_conflicts = (
+            (("--title", args.title is not None),)
+            if args.publish_summary
+            else (("--reviewed", args.reviewed),
+                  ("--summary", args.summary is not None))
+        )
+        conflicting = [name for name, active in (*shared_conflicts, *mode_conflicts)
+                       if active]
         if conflicting:
             raise _Reject(f"{mode} cannot be combined with {conflicting[0]}")
         if args.dry_run and args.apply:

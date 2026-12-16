@@ -27,17 +27,21 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
   meeting_preflight.py` (read-only, keine Lease/Netzwerkaufrufe,
   `meeting-preflight/1`) liefert Registry-Vergleich, kompaktes Arbeitspaket
   (gestempelte Utterances, `summary_md2`, Speaker-Labels/-Vorschlag), begrenzte
-  Entity-Kandidaten, EVID-Kontext samt `next_evid_id` und normalisierte offene
-  Tasks. Neu `skills/meeting-desk/scripts/finalize_meeting.py` (`meeting-finalize/1`)
+  Entity-Kandidaten, strukturierten EVID-Kontext (`entries` für den Tag,
+  `month_entries` für den Monat mit `evid_id`/`journal`/`date`/`title`/
+  `meeting_id`, `next_evid_id` oder `null` bei voller Sequenz) und normalisierte
+  offene Tasks. Neu `skills/meeting-desk/scripts/finalize_meeting.py` (`meeting-finalize/1`)
   führt Plan/Apply für Korrekturvalidierung, Builder+Check mit echten
   `corrections_count`/`unklar_count`, optionalen Summary-Publish (`--reviewed`)
   und optionalen EVID-Block-Render/atomaren Append ins kanonische Monats-Journal
   aus (kanonischer `summary_path`, Topic-vor-Projekt, `--journal` für ungemappte
-  Meetings, nächste freie/explizite EVID-ID, identischer Block = No-op,
-  abweichender Block gleicher ID = Rejection).
-- **Regressionen:** `test_issue190_ingest_cli.py` (18), `test_issue190_builder_check.py`
-  (9), `test_issue190_preflight.py` (6), `test_issue190_finalize.py` (14); die
-  meeting-desk-Suite umfasst nun 234 Testmethoden in 6 Modulen.
+  Meetings; Journal exakt `<YYYY-MM>.md` des Meeting-Monats und kein
+  registrierter Artefakt-/Ownership-Pfad; Default-EVID-Rerun idempotent über
+  `Quelle`-`meeting_id` bzw. Konflikt-Rejection, explizite ID über alle
+  Tagesjournale geprüft, nächste freie Sequenz journalübergreifend).
+- **Regressionen:** `test_issue190_ingest_cli.py` (19), `test_issue190_builder_check.py`
+  (12), `test_issue190_preflight.py` (7), `test_issue190_finalize.py` (19); die
+  meeting-desk-Suite umfasst nun 244 Testmethoden in 6 Modulen.
 
 #### Changed
 
@@ -62,7 +66,7 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
   explizite Optionen gewinnen, Fehlfälle sind fail-closed (Exit 2).
 - **Dokumentation/System Maps:** `skills/meeting-desk/SKILL.md`,
   `scripts/README.md`, `references/data-model.md`, `references/meeting-workflow.md`
-  sowie L2- und L1-System-Map mit frischen Metriken (21 Dateien, 234 Tests in
+  sowie L2- und L1-System-Map mit frischen Metriken (21 Dateien, 244 Tests in
   6 Modulen) synchronisiert.
 
 #### Fixed
@@ -74,6 +78,31 @@ Archiv [`docs/features/_archive.md`](docs/features/_archive.md) und System Map
 - **Doku-Korrektur:** Veraltete „kein CLI-Flag"-Aussagen zu
   `publish_registered_summary`/`retitle_registered_meeting` durch die neuen
   CLI-Verträge ersetzt und Review-Status-/EVID-Regeln präzisiert.
+- **EVID-Idempotenz/Journal-Schutz im Finalize:** Default-IDs finden einen
+  vorhandenen Block derselben stabilen `meeting_id` in der `Quelle`-Zeile über
+  alle Monatsjournale (identisch = No-op mit bestehender ID/Journal, abweichend =
+  Exit 2); explizite `--evid-id` wird über alle Tagesjournale auf Duplikate/
+  Konflikte geprüft, die nächste freie Sequenz vermeidet alle Tages-IDs. Das
+  Journal muss `memory/evidence/.../<YYYY-MM>.md` des Meeting-Monats sein und
+  darf weder registrierter Artefaktpfad noch im Ownership-Record stehen.
+- **Modus-irrelevante Flags:** `ingest_meeting.py` weist `--publish-summary`
+  fremde Optionen (`--title`, `--transcript`, `--raw`, `--date`, …) und
+  `--retitle` fremde Optionen (`--reviewed`, `--summary`, …) mit Exit 2 vor
+  jeder Planung/Mutation ab; `finalize_meeting.py` verlangt `--summary` für
+  `--reviewed` und `--evid-input` für `--evid-id`/`--journal`.
+- **Builder-Auflösung/Prüfung:** Die Register-Auflösung greift nur bei
+  mindestens einer fehlenden Pfadoption (`--raw`/`--corrections`/`--out`; alle
+  drei explizit = Legacy-Explizitmodus mit leeren Metadaten), Alias-Treffer
+  normalisieren auf die stabile `meeting_id`, und der `--out`-Frontmatter-Read
+  ist containment-geprüft sowie auf reguläre, linkfreie Dateien ≤ 4 MiB begrenzt.
+- **Preflight-EVID-Kontext:** `meeting_preflight.py` liefert strukturierte
+  `entries` (Tag) und `month_entries` (Monat) mit `evid_id`/`journal`/`date`/
+  `title`/`meeting_id` sowie `next_evid_id: null` bei ausgeschöpfter 01..99
+  Sequenz (nie `100`).
+- **Ingest-Zeitnormalisierung:** Die nicht angeforderte `_same_utc_instant`-
+  Sonderbehandlung in `_project_entry` wurde rückgängig gemacht; `dateString`
+  folgt wieder strikt dem normalisierten `start.utc`, und der Test-Seed nutzt
+  die Writer-Normalisierung statt einer Produktions-Sonderbehandlung.
 
 ### 2026-12-02 - Mail-Desk: Batch-Artefakte, Sync-Replay-Zähler und HTML-Preview (Issue #172)
 
