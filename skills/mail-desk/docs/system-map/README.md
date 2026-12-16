@@ -3,6 +3,28 @@
 `scripts/diagnose_v3_list.py` is a one-attempt envelope-list diagnostic: only
 `--live` starts a mailbox process; output is redacted and there is no retry.
 
+**Issue #100 (Draft-Pfad: Reply/Forward, MIME-Compiler, Raw-Dry-Run, Liste & Idempotenz):**
+`scripts/core/mime.py::build_message` ist der gemeinsame MIME-Compiler für
+`save_draft`, `save_reply_draft` und `save_forward_draft`: Threading-Header
+(`Message-ID`, `In-Reply-To`, `References`) sind exakte ASCII-Literale, niemals
+RFC 2047, mit Dedupe und Quell-ID-Anhang; Nicht-ASCII-Betreff/Anzeigenamen werden
+RFC 2047 kodiert (der Legacy-Modus erhält das alte byte-identische
+`build_draft_message`-Verhalten). `scripts/core/drafts.py` ergänzt
+`save_reply_draft`/`save_forward_draft` (Quelle `<folder>/<id>`, Reply-To/Cc,
+`Re:`/`AW:`-Logik, Originalblock, `Weitergeleitete Nachricht`, kein
+`In-Reply-To` beim Forward), gebundenes Account-`From`, `--cc`/`--bcc`,
+`--in-reply-to`/`--references`, den fail-closed Guard
+`draft_unthreaded_reply_refused` (`--allow-unthreaded` setzt
+`unthreaded_override`), Idempotenz (`draft_idempotency_conflict`,
+`draft_idempotency_state_ambiguous`), `validate_raw_draft` (reiner Dry-run ohne
+Mailbox-/Journal-Write) und `list_drafts` (read-only Inventar inkl. Anhang-SHA-256).
+`scripts/core/himalaya.py` bewahrt `raw_message_id` exakt neben normalisierter
+`message_id`, beendet `find_envelopes_by_message_id` bei unvollständiger
+v1-Listung sofort ohne Header-Reads und nutzt unter v3 die strukturierte Suche
+`envelope search mid:<normalized>` (fail-closed bei nicht unterstützter Suche)
+auch in `verify_in_target_folder`. Details: §48, `processes.md` §6.1c,
+`effects.md` §5.4, `objects.md` §5.4.
+
 **Issue #189 (Items 1, 3, 4 — Wrapper-Pacing, Phase-6-Hygiene & Final-Manifest-Stubs):**
 `scripts/mail_desk_batch_cli.py` exponiert `--allow-fewer` (`draft`),
 `--transport-pacing-ms`, `--transport-transient-backoff-s`, `--transport-start-budget`
@@ -275,7 +297,8 @@ Vertragserweiterung und Integrationsgrenzen: §32.
 │  ├─ CLI Facades: scripts/mail_desk_*.py + catalog_validator.py         │
 │  │   + batch_cli + catalog_inspect + sign_manifest                     │
 │  ├─ Core Domain: scripts/core/ (Dateizahl: Kopf-Frame)                 │
-│  │   ├─ drafts.py (Draft-API: save/delete/replace)                     │
+│  │   ├─ drafts.py (Draft-API: save/reply/forward/delete/replace)       │
+│  │   ├─ mime.py (gemeinsamer MIME-Compiler, Threading-Header)          │
 │  │   ├─ draft_attachments.py (Anhänge: Grenzen, sicheres Lesen, §41)   │
 │  │   ├─ himalaya.py (CLI-Adapter, UNC-Normalisierung, Fail-Fast)       │
 │  │   ├─ classifier.py (Facade + matching/ project, topic, date & amb.) │
@@ -384,7 +407,7 @@ Verzeichnislevel. Vollständige Suite 804/804 grün. **MD-M2 ist abgenommen; FR-
 geschlossen.**
 | **MD-E2 Draft-Integration (FR-15/MD-E2-T01/T02)** | [`scripts/core/attachment_reclassification.py`](../../scripts/core/attachment_reclassification.py) | Standardmäßig aktive `draft`-Auswertung: nur unklare Items rufen `attachment_evaluate`, der validierte `ready`-Handoff wird genau einmal als getrenntes `untrusted_external` reklassifiziert, und jedes Draft-Item erhält genau ein additives finales `attachment_evaluation`; `classifier_revision` bindet den Classifier-Regel-AST, Kataloge und konsumierte Hashes. Fail-closed-Härtung: bounded Outcome-Matrix in Review/`INBOX`, kanonische Handoff-Revalidierung, fail-loud `AttachmentReclassificationContractError`, deterministische `already_fetched`-Idempotenz. Keine zweite Fetch-/MIME-/Hash-Validierung. |
 | **Mailbox-Adapter** | [`scripts/core/himalaya.py`](../../scripts/core/himalaya.py)<br>[`scripts/core/himalaya_profile.py`](../../scripts/core/himalaya_profile.py)<br>[`scripts/core/himalaya_normalize.py`](../../scripts/core/himalaya_normalize.py)<br>[`scripts/mail_desk_himalaya_client.py`](../../scripts/mail_desk_himalaya_client.py) | Subprozess-Isolation, profilabhängiger `-c`-Config-Token (v1 normalisierte UNC-Admin-Share-Form, v3 native Schreibweise), Preflight, Fail-Fast ohne interaktiven Wizard, v3-stdout-Fehlerkanal mit begrenzten `details`; versionsbewusste Profilprobe (1.2.x/v3) mit zentraler argv-Abbildung und strikter v3-JSON-Grenze (§47). |
-| **Standalone-Draft-API (ungesendet)** | [`scripts/core/drafts.py`](../../scripts/core/drafts.py) | Erzeugt, ersetzt und löscht ungesendete Entwürfe — ohne Approval-Gate, ohne Batch-Modus, Senden out of scope: deterministische Drafts-Ordner-Auflösung (RFC-6154-`\Drafts`-Attribut → konventioneller Name `Drafts` → GroupWise `Work In Progress`, sonst fail-loud), UTF-8-APPEND über die **binäre stdin-Pipe** (`message save -o plain`, v3 `message add --mailbox --flag draft`; jeder Größe, kein argv; §33), Löschen per `\Deleted` + `folder expunge` **ohne UID MOVE** (v3: `himalaya_expunge_unsupported` vor jedem Write, §47), Replace neu-erst-dann-lösch mit dokumentiertem Crash-Fenster und eigenem `draft-journal.json` (Details: §29). |
+| **Standalone-Draft-API (ungesendet)** | [`scripts/core/drafts.py`](../../scripts/core/drafts.py)<br>[`scripts/core/mime.py`](../../scripts/core/mime.py) | Erzeugt, ersetzt und löscht ungesendete Entwürfe — ohne Approval-Gate, ohne Batch-Modus, Senden out of scope: deterministische Drafts-Ordner-Auflösung (RFC-6154-`\Drafts`-Attribut → konventioneller Name `Drafts` → GroupWise `Work In Progress`, sonst fail-loud), gemeinsamer MIME-Compiler für `save_draft`/`save_reply_draft`/`save_forward_draft` (explizite ASCII-Threading-Header `Message-ID`/`In-Reply-To`/`References` ohne RFC 2047, Dedupe, RFC-2047-Kodierung für Nicht-ASCII-Betreff/Anzeigenamen, Legacy-kompatibler Modus), Reply-/Forward-Ableitung inkl. Originalblock/`Weitergeleitete Nachricht`, `From` aus gebundenem Account, `Re:`/`AW:`-Guard (`draft_unthreaded_reply_refused`, `--allow-unthreaded`), Idempotenzschlüssel, reiner Dry-run `validate_raw_draft`, read-only `list_drafts` sowie UTF-8-APPEND über die **binäre stdin-Pipe** (`message save -o plain`, v3 `message add --mailbox --flag draft`; jeder Größe, kein argv; §33), Löschen ohne UID MOVE (v1 `flag add deleted` + `folder expunge`; v3 Option (a): gecachte `UIDPLUS`-Capability-Probe über `imap raw`, genau ein `imap store`, begrenztes `imap raw` `SELECT` + `UID EXPUNGE`, Preflight-/Postflight-Guards mit `expunge_selection_failed`, fehlendes UIDPLUS `expunge_uidplus_unsupported` vor jedem Write, §47), Replace neu-erst-dann-lösch mit dokumentiertem Crash-Fenster und eigenem `draft-journal.json` (Details: §29, §41, §42, §48). |
 | **Klassifikation & Triage** | [`scripts/core/classifier.py`](../../scripts/core/classifier.py)<br>[`scripts/core/matching/date_parser.py`](../../scripts/core/matching/date_parser.py)<br>[`scripts/core/matching/ambiguity.py`](../../scripts/core/matching/ambiguity.py)<br>[`scripts/core/matching/project_matching.py`](../../scripts/core/matching/project_matching.py)<br>[`scripts/core/matching/topic_matching.py`](../../scripts/core/matching/topic_matching.py)<br>[`scripts/core/quarantine/attachment_policy.py`](../../scripts/core/quarantine/attachment_policy.py) | `classifier.py` bleibt die kompatible Facade für Katalog-Matching und Signalanalyse; die kanonischen Owner `matching/date_parser.py` (Datums-Parsing), `matching/ambiguity.py` (Ranking/Unique-Choice, Cross-Kind-Conflict, Fallback), `matching/project_matching.py` (Artefakt-Primitive, Projekt-/Workpackage-/Task-/Deliverable-/Milestone-Auflösung, Projekt-Evidenz und der Root-Match-Owner `select_project_match`) und `matching/topic_matching.py` (Topic-/Subtopic-/Operation-/Event-Auflösung, -Validierung, -Evidenz, Safe-Targets sowie die Owner `select_topic_match` und `materialize_topic_details`) sind per Objektidentität an die Facade gebunden (FR-13/MD-M1-T01–T04). Seit **MD-M1-T04** liegen zusätzlich die Thread-Ordner-Inheritance (`match_thread_project_inheritance`, `match_thread_topic_inheritance`) und der Full-Read-Evidenz-Rebuild (`resolve_full_read_project_evidence`, `resolve_full_read_topic_evidence`) bei diesen Ownern; `classifier.py` behält Referenzparsing, Final-Index-Parent-Lookup, Full-Reader-I/O und Zwei-Pass-Orchestrierung. |
 | **Injection-Barrier (Issue #62)** | [`scripts/core/injection_barrier.py`](../../scripts/core/injection_barrier.py) | Lokaler, deterministischer Pre-Filter vor dem Agent-Context: feste `<untrusted_mail_content>`-Fences, Scan auf instruction-ähnliche Phrasen/Rollenmarker/URLs/Anhänge/Steuerzeichen/Homoglyphen, additive Workspace-Signaturen, Quarantäne-Evidence unter `data/mail-desk/injection-quarantine/`, hash-gebundener `injection_barrier`-Manifestblock und `injection_quarantine_present`-Gate. Kein Netzwerk, keine Modellabhängigkeit, kein `classifier.py`-Eingriff. Details: [§39](#39-issue-62--lokale-injection-barrier). |
 | **Dossier & Synthese** | [`scripts/core/modes/dossier*.py`](../../scripts/core/modes/)<br>[`scripts/core/synthesis_handoff.py`](../../scripts/core/synthesis_handoff.py)<br>[`scripts/core/context_consultation.py`](../../scripts/core/context_consultation.py) | Strukturierte Fallakten, Übergabe von Action Candidates an den Task-Desk; `context_consultation.py` (Issue #64) hängt nach der Klassifikation bounded, rein lesende `artifact_candidates.events`/`.cloud_storage`-Hinweise an (Vertrag: [`synthesis.md`](../../references/synthesis.md), §40). |
@@ -1389,16 +1412,20 @@ keine erste Klasse im Client.
   ist das Envelope `{envelope_id, folder, subject, to, date}` analog zu
   `get_single_email_details`; ein nicht auffindbarer Entwurf endet als begrenzter
   `draft_verification_failed`-Fehler statt als scheinbarer Erfolg.
-- **Löschen ohne UID MOVE (belegt):** `delete_draft` setzt `\Deleted` in place
-  (`flag add deleted <id> -f <folder>`) und entfernt die markierte Nachricht
+- **Löschen ohne UID MOVE (belegt):** Unter v1 setzt `delete_draft` `\Deleted` in
+  place (`flag add deleted <id> -f <folder>`) und entfernt die markierte Nachricht
   anschließend mit `folder expunge <folder>`. `message delete` ist bewusst
   verworfen: die eigene Hilfe der installierten Himalaya-Fassung dokumentiert
   „if the given folder points to the trash folder, it adds the 'deleted' flag to
   its envelope, otherwise it moves it to the trash folder" — auf einem
-  Nicht-Trash-Ordner wäre das genau der verbotene UID MOVE. Unter v3 ist dieser
-  Weg nicht verfügbar: v3 kennt **kein ID-selektives Expunge** (`imap expunge
-  <MAILBOX>` ist IMAP-only und mailbox-weit), deshalb greift dort der
-  fail-closed Refusal aus §47.
+  Nicht-Trash-Ordner wäre das genau der verbotene UID MOVE. Unter v3 gilt
+  Option (a) aus §47: eine gecachte `imap raw CAPABILITY`-Probe verlangt das
+  Token **UIDPLUS** vor jedem Write (`expunge_uidplus_unsupported` sonst); danach
+  setzt genau ein begrenztes `imap store` `\Deleted` auf die Ziel-UID, Preflight-
+  und Postflight-Listings erzwingen die reine Zielauswahl, und ein begrenztes
+  `imap raw`-Skript `SELECT "<folder>"` + `UID EXPUNGE <uid-set>` entfernt nur
+  das Ziel. Jede Abweichung stoppt ohne weiteren Write mit
+  `expunge_selection_failed`; kein Move-to-Trash, kein mailbox-weites Expunge.
 - **Replace-Crash-Fenster:** `replace_draft` hängt den neuen Entwurf zuerst an und
   löscht erst danach den alten (`REPLACE_CRASH_WINDOW` ist als Konstante
   dokumentiert), damit ein Crash nie beide Entwürfe verliert. Mit Journal wird der
@@ -1424,7 +1451,8 @@ Quarantäne-Paketierung sei noch offen (sie ist abgeschlossen, §7);
 `references/cli-operations.md` dokumentiert Manifest-Aktionen, Subcommands,
 Ordner-Auflösung, UTF-8, Lösch- und Replace-Semantik sowie das Journal;
 `references/backends/himalaya.md` dokumentiert dieselben Kommandos
-(`message save`, `flag add deleted`, `folder expunge`).
+(`message save`, `flag add deleted`, `folder expunge`) sowie die v3
+UIDPLUS-Option (a) (`imap store`, `imap raw`, `UID EXPUNGE`).
 
 **Pflichttests:** `tests/test_drafts_api.py` (22 Tests, hermetisch über den
 gefakten `run_himalaya`-Seam: Ordner-Auflösung inkl. GroupWise-Fallback und
@@ -3320,10 +3348,12 @@ Werte, z. B. `subject:"Rechnung Q4"`, und `--sort oldest-first|newest-first`);
 `message delete -m <f> <id>`;
 `flag add --flag <flag> -m <f> <id>` (das Flag ist Pflicht; nur
 seen/answered/flagged/draft/important/junk, `deleted` wird als
-`himalaya_flag_unsupported` verweigert). `folder expunge` hat keine
-ID-selektive v3-Abbildung (`imap expunge <MAILBOX>` ist IMAP-only und
-mailbox-weit) und wird begrenzt verweigert; `envelope thread` wird auf die
-Liste abgebildet.
+`himalaya_flag_unsupported` verweigert). `folder expunge`/`imap expunge` haben
+keine mailbox-weite v3-Abbildung (`imap expunge <MAILBOX>` ist IMAP-only und
+mailbox-weit) und werden begrenzt verweigert; eng begrenzt sind nur
+`imap raw CAPABILITY`, `imap store` (`+FLAGS.SILENT`/`(\Deleted)` auf numerischen
+UIDs) und das exakte `SELECT "<folder>"` + `UID EXPUNGE <uid-set>`-Skript
+(Option (a)); `envelope thread` wird auf die Liste abgebildet.
 
 **v3-JSON-Grenze:** [`scripts/core/himalaya_normalize.py`](../../scripts/core/himalaya_normalize.py)
 validiert beide belegten v3-Formen strikt: die **Live-Objektform** (Schema-Objekt
@@ -3381,18 +3411,30 @@ Batch-Runner und `mail_desk_move_and_patch` verwenden die zentrale Abbildung und
 den profilrichtigen Decoder; v3-Read nutzt die JSON-View, nicht den v1-Headertext.
 Kein rohes `-o json`/`-f`/`--page`/`order by` entsteht außerhalb der Versionsmodule.
 
-**Expunge-Limit:** v3 hat **kein ID-selektives Expunge**: `imap expunge <MAILBOX>`
-ist **IMAP-only** und **mailbox-weit** (alle `\Deleted`, auch fremde), und
-`message delete` ist nur **in Trash endgültig** (auf einem Nicht-Trash-Ordner
-verschiebt es in den Trash). `delete_draft` und der Pflicht-Löschschritt von
-`replace_draft` lösen das Profil über dieselbe begrenzte, gecachte
-`--version`-Probe wie der Kommando-Builder auf (keine Mailbox-Aktion, kein
-`TransportStats`-Start) und werfen `himalaya_expunge_unsupported` **vor** jedem
-Save/Append/Flag/Delete/Expunge; unbekannte/nicht startbare Versionen stoppen
-ebenso fail-closed. Kein Move-to-Trash, kein Append eines Ersatzentwurfs.
-`save_draft`/`save_raw_draft` senden die kanonische Rohmail ohne den v1-CRLF-
-Kompensator an `message add --mailbox --flag draft` (ohne `-o plain`/`--json`
-im übersetzten Kommando); der v1-Pfad bleibt byte-identisch.
+**Expunge-Option (a) Issue #184 (UIDPLUS):** v3 hat kein eingebautes
+ID-selektives Expunge; `imap expunge <MAILBOX>` ist **IMAP-only** und
+**mailbox-weit** (alle `\Deleted`, auch fremde), und `message delete` ist nur
+**in Trash endgültig** (auf einem Nicht-Trash-Ordner verschiebt es in den
+Trash). `delete_draft` und der Pflicht-Löschschritt von `replace_draft` lösen
+das Profil über dieselbe begrenzte, gecachte `--version`-Probe wie der
+Kommando-Builder auf (keine Mailbox-Aktion, kein `TransportStats`-Start) und
+proben die Server-Capability explizit über begrenztes `imap raw CAPABILITY`
+(gecacht pro aufgelöster Installation/Profil/Config/Account; nur eine exakte
+Serverantwort mit dem Token **UIDPLUS** zählt). Fehlt die Capability oder
+schlägt die Probe fehl, bricht der Pfad **vor jedem Write** mit
+`expunge_uidplus_unsupported` ab; `replace_draft` prüft dies vor seinem
+Ersatz-APPEND. Mit UIDPLUS: Preflight-Listing (Ziel vorhanden, kein fremdes
+`\Deleted`), genau ein begrenztes `imap store` (`+FLAGS.SILENT`/`(\Deleted)`,
+nur Ziel-UID), Post-Store-Listing (nur Ziel markiert), genau ein begrenztes
+`imap raw`-Skript `SELECT "<folder>"` + `UID EXPUNGE <uid-set>`, Post-Expunge-
+Listing (Ziel weg, alle anderen intakt); jede Abweichung bricht ohne weiteren
+Write mit `expunge_selection_failed` ab. Die Antwortfelder umfassen
+`expunge_mode: "uidplus"`, `uidplus: true`, `flagged_uids`, `expunged_uids`.
+Unbekannte/nicht startbare Versionen stoppen ebenso fail-closed; kein
+Move-to-Trash, kein mailbox-weites Expunge. `save_draft`/`save_raw_draft`
+senden die kanonische Rohmail ohne den v1-CRLF-Kompensator an
+`message add --mailbox --flag draft` (ohne `-o plain`/`--json` im übersetzten
+Kommando); der v1-Pfad bleibt byte-identisch.
 
 **Move und Delete:** `op_move_message` nutzt unter v3 das native
 `message move -f <src> -t <tgt> <id>` (Rückgabe `move_mode: "native"`, Ziel per
@@ -3459,3 +3501,11 @@ echten Header-/Flag-/Payload-Formen sind Teil der Evidenz.
 - **Reconcile `source_present` & `needs_source_cleanup` (`scripts/core/modes/reconcile.py`):** Für `copy_as_move` (`target != source`, `check_folders=True`, `folder_verified=True`) prüft `run_reconcile_mode` via `verify_folder(source, ...)` das Feld `source_present: bool | None` (`None` bei `check_folders=False` oder nicht-cross-folder). Ist `folder_verified=True` und `source_present=True`, lautet `recovery_state="needs_source_cleanup"` (mit `needs_review=True`) und das Journal wird auch unter `apply_local_repairs=True` nicht nach `"complete"` überführt.
 - **Stale `runner-progress.json` (`scripts/core/progress.py`):** `_stale_running_state` erkennt neben toten `pid`s auch Legacy-`running`-Records ohne gültige `pid`, sobald ein neuer `BatchProgressTracker` mit anderer `run_id` startet (`settle_stale_runner_progress(..., superseding_run_id=...)`), und setzt sie auf `"aborted"`; reine Lesezugriffe ohne `superseding_run_id` belassen Legacy-Einträge ohne `pid` unverändert.
 - **Vertrag & Tests:** [`references/cli-operations.md`](../../references/cli-operations.md) dokumentiert `needs_source_cleanup` sowie die Abgrenzung `execute`-Resume vs. `reconcile --apply`; `tests/test_issue111_source_guard_reconcile.py`.
+
+## 48. Issue #100 — Draft-Pfad: MIME-Compiler, Reply/Forward, Guard, Idempotenz, Dry-Run & Liste
+
+- **Gemeinsamer Compiler ([`scripts/core/mime.py`](../../scripts/core/mime.py)):** `build_message` erzeugt `save_draft`/`save_reply_draft`/`save_forward_draft`; `Message-ID`/`In-Reply-To`/`References` bleiben exakte ASCII-Literale (kein RFC 2047, exakte Groß-/Kleinschreibung/`<...>`), References werden reihenfolgetreu dedupliziert und die Quell-/In-Reply-ID nur bei Fehlen angehängt; Nicht-ASCII-Betreff/Anzeigenamen werden RFC 2047 kodiert. Der Legacy-Modus von `build_draft_message` bleibt byte-identisch.
+- **Reply/Forward ([`scripts/core/drafts.py`](../../scripts/core/drafts.py)):** Quelle `<folder>/<envelope-id>` (hierarchisch via `rsplit`), Reply leitet To/Cc/Betreff (`Re:`/`AW:`) ab und setzt exaktes `In-Reply-To` plus vollständige `References`; Forward ohne Threading-Header mit `Weitergeleitete Nachricht`-Block; optionaler Originalblock mit `From:`/`Date:`/`To:`/`Subject:`/Text, neue Message-ID, Anhang-Rücklese-SHA-256.
+- **Guard/Idempotenz/Account:** `save_draft` unterstützt `--cc`, `--bcc`, `--in-reply-to`, `--references`, `--allow-unthreaded`, `--idempotency-key`; `From` aus gebundener Account-Config, `Re:`/`AW:` ohne Threading fail-closed `draft_unthreaded_reply_refused` (`unthreaded_override`), Idempotenz `pending`/`verified`/`unverified` im Draft-Journal (`draft_idempotency_conflict`, `draft_idempotency_state_ambiguous`), kein Duplikat-APPEND.
+- **Read-only/Lookup:** `validate-raw-draft --eml` ist ein reiner Dry-run mit strukturiertem Ergebnis; `list-drafts` liefert read-only Betreff/To/Datum und Anhang-Inventar (Dateiname/MIME/SHA-256). `find_envelopes_by_message_id` beendet unvollständige v1-Listungen sofort ohne Header-Reads und nutzt v3 `envelope search mid:<normalized>` (fail-closed); `verify_in_target_folder` nutzt denselben Suchpfad unter v3; der Read-Pfad bewahrt `raw_message_id` exakt neben normalisierter `message_id`.
+- **Vertrag & Tests:** `references/drafts-and-attachments.md`, `references/cli-operations.md`, `tests/test_issue100_draft_path.py`.

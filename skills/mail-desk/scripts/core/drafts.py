@@ -60,7 +60,10 @@ is a crash after the APPEND commits but before that journal write (see
 
 from __future__ import annotations
 
+import email
+import email.policy
 import email.utils
+import hashlib
 import json
 import re
 import unicodedata
@@ -72,6 +75,12 @@ from typing import Any, Callable, Iterable, Sequence
 from . import himalaya
 from .common import atomic_write_json, normalize_message_id, utc_now_iso
 from .himalaya_profile import EXPUNGE_UNSUPPORTED_REASON, PROFILE_V3
+
+#: Bounded reason code when the resolved IMAP server lacks the UIDPLUS capability.
+EXPUNGE_UIDPLUS_UNSUPPORTED_REASON = "expunge_uidplus_unsupported"
+
+#: Bounded reason code when a UIDPLUS preflight/postflight guard detects a deviation.
+EXPUNGE_SELECTION_FAILED_REASON = "expunge_selection_failed"
 
 #: RFC 6154 special-use attribute that marks the drafts mailbox.
 DRAFTS_SPECIAL_USE_ATTRIBUTE = "\\Drafts"
@@ -179,6 +188,10 @@ DRAFT_REPLACE_WOULD_DROP_ATTACHMENTS_REASON = "draft_replace_would_drop_attachme
 DRAFT_OLD_UNREADABLE_REASON = "draft_old_unreadable"
 DRAFT_OLD_IDENTITY_MISMATCH_REASON = "draft_old_identity_mismatch"
 DRAFT_REPLACE_OLD_NOT_DELETED_REASON = "draft_replace_old_not_deleted"
+DRAFT_UNTHREADED_REPLY_REFUSED_REASON = "draft_unthreaded_reply_refused"
+DRAFT_IDEMPOTENCY_CONFLICT_REASON = "draft_idempotency_conflict"
+DRAFT_IDEMPOTENCY_STATE_AMBIGUOUS_REASON = "draft_idempotency_state_ambiguous"
+DRAFT_SOURCE_INVALID_REASON = "draft_source_invalid"
 
 #: ``run_himalaya`` reason codes after which an APPEND may nevertheless have been committed.
 _UNKNOWN_APPEND_REASONS = frozenset(
@@ -189,28 +202,59 @@ _UNKNOWN_APPEND_REASONS = frozenset(
 ATTACHMENTS_UNSPECIFIED: Any = object()
 
 
-def _raise_if_expunge_unsupported() -> None:
-    """Fail closed before any write when the resolved profile is Himalaya v3.
+def _resolved_profile_is_v3() -> bool:
+    """Resolve the profile through the same bounded, cached ``--version`` probe.
 
-    v3 has **no ID-selective expunge**: ``imap expunge <MAILBOX>`` is IMAP-only
-    and mailbox-wide, and ``message delete`` inside the trash folder removes a
-    message permanently.  The profile is resolved here through the same bounded,
-    cached ``himalaya --version`` probe the command builder uses; a version probe
-    is not a mailbox command and never reaches ``TransportStats``/
-    ``process_starts``.  An unknown or unstartable version fails closed
-    (``himalaya_version_unsupported``/``himalaya_unavailable``) before any write;
-    ``None`` means no CLI invocation is resolvable at all, where the later command
-    resolution fails closed before a child starts.  Reads are still allowed; the
-    refusal precedes every save/append/flag/delete/expunge and never degrades to a
-    move-to-Trash.
+    Unknown or unstartable versions still fail closed
+    (``himalaya_version_unsupported``/``himalaya_unavailable``).  ``None`` means
+    no CLI invocation is resolvable at all, where the later command resolution
+    fails closed before a child starts.
     """
     resolved = himalaya.resolve_himalaya_profile_or_none()
-    if resolved is not None and getattr(resolved, "name", None) == PROFILE_V3:
+    return resolved is not None and getattr(resolved, "name", None) == PROFILE_V3
+
+
+def _require_uidplus_capability(account: str | None) -> None:
+    """Fail closed before any write when the resolved v3 server lacks UIDPLUS."""
+    if not himalaya.probe_uidplus_capability(account=account):
         raise DraftError(
-            EXPUNGE_UNSUPPORTED_REASON,
-            "Himalaya v3 has no ID-selective expunge; `imap expunge` is IMAP-only and "
-            "mailbox-wide, and deleting a draft stays unsupported. No mailbox write was started.",
+            EXPUNGE_UIDPLUS_UNSUPPORTED_REASON,
+            "The resolved Himalaya v3 server does not advertise the IMAP UIDPLUS capability "
+            "(explicit CAPABILITY probe); refusing the ID-selective draft delete before any "
+            "mailbox write. No move-to-Trash or mailbox-wide expunge is substituted.",
         )
+
+
+def _selection_failed(stage: str, detail: str) -> DraftError:
+    """Build the bounded guardrail failure (no further write may be issued)."""
+    return DraftError(
+        EXPUNGE_SELECTION_FAILED_REASON,
+        f"UIDPLUS expunge selection guard failed during {stage}: {detail}. "
+        "No further mailbox write was issued.",
+    )
+
+
+def _v3_list_folder_entries(folder: str, account: str | None) -> list[dict[str, Any]]:
+    """Read the v3 envelope listing (normalized entries including raw flags)."""
+    output = himalaya.run_himalaya(
+        [
+            "-o", "json", "envelope", "list", "-f", folder,
+            "-s", str(himalaya.UNIQUE_LOOKUP_ENVELOPE_WINDOW),
+        ],
+        account=account,
+        timeout=30,
+        max_retries=2,
+    )
+    entries, _next_page = himalaya.decode_v3_envelope_output(output)
+    return entries
+
+
+def _entry_is_deleted(entry: dict[str, Any]) -> bool:
+    """Whether one normalized v3 envelope carries the ``\\Deleted`` raw flag."""
+    for raw in entry.get("flags") or []:
+        if str(raw).strip().lower() == "\\deleted":
+            return True
+    return False
 
 
 def _parse_folder_list(raw: str) -> list[Any]:
@@ -489,65 +533,36 @@ def build_draft_message(
     *,
     from_addr: str | None = None,
     cc: str | None = None,
+    bcc: str | None = None,
     date: str | None = None,
     message_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: Any = None,
     attachments: Iterable[Any] = (),
 ) -> tuple[str, str, str]:
     """Build a UTF-8 (SMTPUTF8) raw RFC-822 draft message with CRLF lines.
 
-    Returns ``(raw_message, normalized_message_id, date_header)``.  Headers are
-    written as raw UTF-8 (no RFC 2047 encoded-word downgrade); the body is
-    carried as a UTF-8 payload whose transfer encoding is chosen by the policy
-    (``Content-Transfer-Encoding``), so no content is mangled.  The raw message
-    uses canonical CRLF line endings and ends with a final CRLF, ready for the
-    SMTP/IMAP wire and for the binary stdin transport.
-
-    Header values and a supplied ``message_id`` are validated strictly
-    (``draft_header_invalid`` / ``draft_message_id_invalid``).  ``attachments``
-    are prepared ``DraftAttachment`` objects (see ``core.draft_attachments``):
-    the message becomes ``multipart/mixed`` with the plain text first and one
-    Base64 ``attachment`` part each; its full serialized length must not exceed
-    ``MAX_MIME_MESSAGE_BYTES`` (``message_too_large``).  Without attachments the
-    output is byte-identical to the former builder.
+    Delegates to the shared compiler ``core.mime.build_message`` in the legacy
+    raw-UTF-8 compatibility mode, preserving byte-identical output for existing
+    callers (including the golden no-attachment builder tests).  New reply /
+    forward paths use the same compiler's encoded-header mode.
     """
-    subject_text = _check_header_value("Subject", subject)
-    to_text = _check_header_value("To", to)
-    cc_text = _check_header_value("Cc", cc) if cc else None
-    from_text = _check_header_value("From", from_addr) if from_addr else None
-    date_text = _check_header_value("Date", date) if date else None
-    generated_id = _check_supplied_message_id(message_id) if message_id is not None else email.utils.make_msgid()
-    normalized_id = normalize_message_id(generated_id)
-    date_header = date_text or email.utils.formatdate(localtime=True)
+    from . import mime as mime_compiler
 
-    message = EmailMessage(policy=SMTPUTF8_CRLF)
-    if from_text:
-        message["From"] = from_text
-    message["To"] = to_text
-    if cc_text:
-        message["Cc"] = cc_text
-    message["Subject"] = subject_text
-    message["Date"] = date_header
-    message["Message-ID"] = generated_id if str(generated_id).startswith("<") else f"<{generated_id}>"
-    message.set_content(str(body), subtype="plain", charset="utf-8")
-    prepared = tuple(attachments)
-    if prepared:
-        _attach_parts(message, prepared)
-
-    raw_message = message.as_string()
-    if not raw_message.endswith("\r\n"):
-        raw_message += "\r\n"
-
-    # The full serialized message is bounded whether or not it carries attachments.
-    from . import draft_attachments as da
-
-    if len(raw_message.encode("utf-8")) > da.MAX_MIME_MESSAGE_BYTES:
-        raise da.DraftAttachmentError(
-            "message_too_large",
-            f"the serialized MIME message exceeds the {da.MAX_MIME_MESSAGE_BYTES} byte limit; "
-            "nothing was truncated, split or uploaded.",
-        )
-
-    return raw_message, normalized_id, date_header
+    return mime_compiler.build_message(
+        subject,
+        to,
+        body,
+        from_addr=from_addr,
+        cc=cc,
+        bcc=bcc,
+        date=date,
+        message_id=message_id,
+        in_reply_to=in_reply_to,
+        references=references,
+        attachments=attachments,
+        raw_utf8_headers=True,
+    )
 
 
 def _resolve_saved_envelope(
@@ -578,6 +593,60 @@ def _resolve_saved_envelope(
     }
 
 
+def _verify_text_saved_draft(
+    envelope: dict[str, Any],
+    *,
+    folder: str,
+    account: str | None,
+    normalized_id: str,
+    subject: str,
+    to: str,
+    body: str,
+    cc: str | None,
+    bcc: str | None,
+    from_addr: str | None,
+    date_header: str,
+    in_reply_to: str | None,
+    references: str | None,
+) -> None:
+    """Semantic read-back of a text-only draft (headers, threading, body).
+
+    ``in_reply_to``/``references`` are the exact canonical header values the
+    compiler emitted.  A read-back error or any semantic mismatch fails closed
+    with ``draft_verification_failed``; no success is reported.
+    """
+    from . import draft_attachments as da
+
+    problems: list[str]
+    try:
+        stored = himalaya.fetch_raw_message_eml(
+            envelope["envelope_id"], folder=folder, account=account, max_bytes=da.MAX_READBACK_BYTES
+        )
+        problems = da.compare_stored_message(
+            stored,
+            message_id=normalized_id,
+            subject=subject,
+            to=to,
+            body=body,
+            cc=cc,
+            bcc=bcc,
+            from_addr=from_addr,
+            date=date_header,
+            in_reply_to=in_reply_to,
+            references=references,
+            attachments=(),
+        )
+    except Exception as exc:  # noqa: BLE001 - classified fail-closed read-back
+        himalaya.raise_if_transport_blocked(exc)
+        problems = [f"readback:{type(exc).__name__}"]
+    if problems:
+        raise DraftError(
+            DRAFT_VERIFICATION_FAILED_REASON,
+            f"The appended draft in folder '{folder}' could not be semantically verified after read-back "
+            f"({'; '.join(problems[:8])}); it may exist unverified. Success is not reported.",
+        )
+
+
 def _try_attempt(journal: "DraftJournal", message_id: str, **fields: Any) -> bool:
     """Best-effort attempt update after the APPEND; ``False`` when the journal write failed."""
     try:
@@ -603,6 +672,9 @@ def _append_and_verify(
     journal: "DraftJournal",
     action: str,
     record_item: bool,
+    bcc: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
     extra_attempt: dict[str, Any] | None = None,
     verify: Callable[[bytes], list[str]] | None = None,
     extra_result: dict[str, Any] | None = None,
@@ -718,8 +790,11 @@ def _append_and_verify(
                     to=to,
                     body=body,
                     cc=cc,
+                    bcc=bcc,
                     from_addr=from_addr,
                     date=date_header,
+                    in_reply_to=in_reply_to,
+                    references=references,
                     attachments=prepared,
                 )
             envelope_id = found[0]
@@ -816,6 +891,401 @@ def _prepare_attachment_draft(
     return root, bound_account, da.load_attachments(root, attachments)
 
 
+_REPLY_SUBJECT_PREFIX_RE = re.compile(r"^\s*(?:re|aw)\s*:", re.IGNORECASE)
+_FORWARD_SUBJECT_PREFIX_RE = re.compile(r"^\s*(?:re|aw|fwd?|wg)\s*:", re.IGNORECASE)
+
+
+def _subject_has_reply_prefix(subject: str) -> bool:
+    return bool(_REPLY_SUBJECT_PREFIX_RE.match(str(subject)))
+
+
+def _reply_subject(subject: str) -> str:
+    text = str(subject)
+    return text if _REPLY_SUBJECT_PREFIX_RE.match(text) else f"Re: {text}"
+
+
+def _forward_subject(subject: str) -> str:
+    text = str(subject)
+    return text if _FORWARD_SUBJECT_PREFIX_RE.match(text) else f"Fwd: {text}"
+
+
+def _has_threading_references(references: Any) -> bool:
+    if references is None:
+        return False
+    if isinstance(references, str):
+        return bool(references.strip())
+    if isinstance(references, (list, tuple)):
+        return any(isinstance(item, str) and item.strip() for item in references)
+    return bool(references)
+
+
+def _apply_reply_guard(
+    subject: str,
+    in_reply_to: str | None,
+    references: Any,
+    allow_unthreaded: bool,
+) -> bool:
+    """Fail closed for a Re:/AW: subject without threading headers unless overridden."""
+    if not _subject_has_reply_prefix(subject):
+        return False
+    if (in_reply_to is not None and str(in_reply_to).strip()) or _has_threading_references(references):
+        return False
+    if not allow_unthreaded:
+        raise DraftError(
+            DRAFT_UNTHREADED_REPLY_REFUSED_REASON,
+            "A draft whose Subject starts with Re:/AW: must carry In-Reply-To/References threading "
+            f"headers (use save-reply-draft or pass them explicitly); refusing ({DRAFT_UNTHREADED_REPLY_REFUSED_REASON}).",
+        )
+    return True
+
+
+def _request_fingerprint(
+    *,
+    subject: str,
+    to: str,
+    body: str,
+    cc: str | None,
+    bcc: str | None,
+    from_addr: str | None,
+    in_reply_to: str | None,
+    references: str | None,
+    message_id: str | None,
+    date: str | None,
+    attachment_metas: list[dict[str, Any]],
+) -> str:
+    payload = {
+        "subject": str(subject),
+        "to": str(to),
+        "body": str(body),
+        "cc": str(cc) if cc else "",
+        "bcc": str(bcc) if bcc else "",
+        "from_addr": str(from_addr) if from_addr else "",
+        "in_reply_to": str(in_reply_to) if in_reply_to else "",
+        "references": str(references) if references else "",
+        "message_id": normalize_message_id(message_id) if message_id else None,
+        "date": str(date) if date else None,
+        "attachments": attachment_metas,
+    }
+    encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _idempotency_lookup(
+    journal: "DraftJournal | None", key: str | None, fingerprint: str
+) -> dict[str, Any] | None:
+    if not key:
+        return None
+    if journal is None:
+        raise DraftError(
+            DRAFT_JOURNAL_WRITE_FAILED_REASON,
+            "An idempotency key requires a draft journal to persist retry state; refusing.",
+        )
+    entry = journal.idempotency_entry(key)
+    if entry is None:
+        return None
+    if entry.get("fingerprint") != fingerprint:
+        raise DraftError(
+            DRAFT_IDEMPOTENCY_CONFLICT_REASON,
+            "The idempotency key was already used for a different draft payload; refusing "
+            f"({DRAFT_IDEMPOTENCY_CONFLICT_REASON}).",
+        )
+    if entry.get("status") != "verified" or not isinstance(entry.get("envelope"), dict):
+        raise DraftError(
+            DRAFT_IDEMPOTENCY_STATE_AMBIGUOUS_REASON,
+            "The idempotency key names a draft whose state is not proven verified; refusing a "
+            f"duplicate APPEND ({DRAFT_IDEMPOTENCY_STATE_AMBIGUOUS_REASON}).",
+        )
+    reused = dict(entry["envelope"])
+    reused["idempotency_reused"] = True
+    return reused
+
+
+def _idempotency_record(
+    journal: "DraftJournal | None",
+    key: str | None,
+    fingerprint: str,
+    *,
+    status: str,
+    message_id: str | None = None,
+    envelope: dict[str, Any] | None = None,
+    reason: str | None = None,
+) -> None:
+    if not key or journal is None:
+        return
+    try:
+        journal.record_idempotency(
+            key,
+            fingerprint=fingerprint,
+            status=status,
+            message_id=message_id,
+            envelope=envelope,
+            reason=reason,
+        )
+    except OSError:
+        if status == "verified":
+            raise DraftPartialError(
+                DRAFT_JOURNAL_WRITE_FAILED_REASON,
+                "The draft was appended and verified but the idempotency record could not be written; "
+                "reconcile manually.",
+                new_envelope=envelope,
+            ) from None
+        if status == "pending":
+            raise DraftError(
+                DRAFT_JOURNAL_WRITE_FAILED_REASON,
+                "The draft journal could not persist the idempotency intent; nothing was appended.",
+            ) from None
+
+
+def _save_composed_draft(
+    subject: str,
+    to: str,
+    body: str,
+    *,
+    from_addr: str | None,
+    cc: str | None,
+    bcc: str | None,
+    date: str | None,
+    message_id: str | None,
+    in_reply_to: str | None,
+    references: Any,
+    folder: str | None,
+    account: str | None,
+    journal: "DraftJournal | None",
+    folders: Iterable[Any] | None,
+    attachments: Sequence[Any] | None,
+    workspace_root: Any,
+    lease_id: str | None,
+    conversation_id: str | None,
+    lock_root: Any,
+    idempotency_key: str | None,
+    unthreaded_override: bool,
+    encoded_headers: bool,
+    action: str,
+) -> dict[str, Any]:
+    from . import draft_attachments as da
+    from . import mime as mime_compiler
+
+    _check_attachments_argument(attachments)
+    effective_references = mime_compiler.format_references(
+        references, in_reply_to if encoded_headers else None
+    )
+    extra_result = {"unthreaded_override": True} if unthreaded_override else None
+
+    if attachments:
+        root, bound_account, prepared = _prepare_attachment_draft(
+            attachments=attachments,
+            workspace_root=workspace_root,
+            journal=journal,
+            account=account,
+            lease_id=lease_id,
+            conversation_id=conversation_id,
+            lock_root=lock_root,
+        )
+        if from_addr is None:
+            resolved_from = himalaya.resolve_himalaya_account_email(bound_account)
+            if resolved_from:
+                from_addr = resolved_from
+        metas = [da.attachment_meta(item) for item in prepared]
+        fingerprint = _request_fingerprint(
+            subject=subject,
+            to=to,
+            body=body,
+            cc=cc,
+            bcc=bcc,
+            from_addr=from_addr,
+            in_reply_to=in_reply_to,
+            references=effective_references,
+            message_id=message_id,
+            date=date,
+            attachment_metas=metas,
+        )
+        reused = _idempotency_lookup(journal, idempotency_key, fingerprint)
+        if reused is not None:
+            return reused
+        raw_message, normalized_id, date_header = mime_compiler.build_message(
+            subject,
+            to,
+            body,
+            from_addr=from_addr,
+            cc=cc,
+            bcc=bcc,
+            date=date,
+            message_id=message_id,
+            in_reply_to=in_reply_to,
+            references=references,
+            attachments=prepared,
+            raw_utf8_headers=not encoded_headers,
+            append_reply_to_references=encoded_headers,
+        )
+        target_folder = folder or resolve_drafts_folder(account=bound_account, folders=folders)
+        _idempotency_record(
+            journal, idempotency_key, fingerprint, status="pending", message_id=normalized_id
+        )
+        try:
+            result = _append_and_verify(
+                raw_message=raw_message,
+                normalized_id=normalized_id,
+                date_header=date_header,
+                subject=subject,
+                to=to,
+                body=body,
+                cc=cc,
+                bcc=bcc,
+                from_addr=from_addr,
+                in_reply_to=in_reply_to,
+                references=effective_references,
+                prepared=prepared,
+                folder=target_folder,
+                account=bound_account,
+                journal=journal,
+                action=action,
+                record_item=True,
+                extra_result=extra_result,
+            )
+        except BaseException as exc:
+            reason = getattr(exc, "reason_code", type(exc).__name__)
+            _idempotency_record(
+                journal,
+                idempotency_key,
+                fingerprint,
+                status="unverified",
+                message_id=normalized_id,
+                reason=str(reason),
+            )
+            raise
+        _idempotency_record(
+            journal,
+            idempotency_key,
+            fingerprint,
+            status="verified",
+            message_id=normalized_id,
+            envelope=result,
+        )
+        return result
+
+    if from_addr is None:
+        resolved_from = himalaya.resolve_himalaya_account_email(account)
+        if resolved_from:
+            from_addr = resolved_from
+    fingerprint = _request_fingerprint(
+        subject=subject,
+        to=to,
+        body=body,
+        cc=cc,
+        bcc=bcc,
+        from_addr=from_addr,
+        in_reply_to=in_reply_to,
+        references=effective_references,
+        message_id=message_id,
+        date=date,
+        attachment_metas=[],
+    )
+    reused = _idempotency_lookup(journal, idempotency_key, fingerprint)
+    if reused is not None:
+        return reused
+    raw_message, normalized_id, date_header = mime_compiler.build_message(
+        subject,
+        to,
+        body,
+        from_addr=from_addr,
+        cc=cc,
+        bcc=bcc,
+        date=date,
+        message_id=message_id,
+        in_reply_to=in_reply_to,
+        references=references,
+        raw_utf8_headers=not encoded_headers,
+        append_reply_to_references=encoded_headers,
+    )
+    target_folder = folder or resolve_drafts_folder(account=account, folders=folders)
+    _idempotency_record(
+        journal, idempotency_key, fingerprint, status="pending", message_id=normalized_id
+    )
+    stdin_payload = raw_message.encode("utf-8") + _STDIN_TRANSPORT_TERMINATOR
+    try:
+        himalaya.run_himalaya(
+            ["message", "save", "-o", "plain", "-f", target_folder],
+            account=account,
+            stdin_bytes=stdin_payload,
+            stdin_v1_terminator=_STDIN_TRANSPORT_TERMINATOR,
+            max_retries=1,
+        )
+    except himalaya.HimalayaInvocationError as exc:
+        _idempotency_record(
+            journal,
+            idempotency_key,
+            fingerprint,
+            status="unverified",
+            message_id=normalized_id,
+            reason=str(exc.reason_code),
+        )
+        # Only the classified fail-loud runtime error becomes a ``DraftError``;
+        # programming errors (e.g. ``ValueError`` about a bad contract) keep
+        # propagating unchanged so they are never masked as a save failure.
+        raise DraftError(
+            DRAFT_SAVE_FAILED_REASON,
+            f"Draft APPEND to folder '{target_folder}' failed ({exc.reason_code}); "
+            "no verification or journal write was attempted.",
+        ) from exc
+    needs_semantic_readback = bool(
+        encoded_headers or in_reply_to is not None or effective_references is not None
+    )
+    expected_in_reply_to = (
+        mime_compiler.format_references(None, in_reply_to) if in_reply_to is not None else None
+    )
+    try:
+        envelope = _resolve_saved_envelope(
+            target_folder, normalized_id, subject, to, date_header, account
+        )
+        if needs_semantic_readback:
+            _verify_text_saved_draft(
+                envelope,
+                folder=target_folder,
+                account=account,
+                normalized_id=normalized_id,
+                subject=subject,
+                to=to,
+                body=body,
+                cc=cc,
+                bcc=bcc,
+                from_addr=from_addr,
+                date_header=date_header,
+                in_reply_to=expected_in_reply_to,
+                references=effective_references,
+            )
+            envelope["verified"] = "content"
+    except BaseException as exc:
+        _idempotency_record(
+            journal,
+            idempotency_key,
+            fingerprint,
+            status="unverified",
+            message_id=normalized_id,
+            reason=getattr(exc, "reason_code", type(exc).__name__),
+        )
+        raise
+    if unthreaded_override:
+        envelope["unthreaded_override"] = True
+    if journal is not None:
+        journal.record(
+            action=action,
+            envelope_id=envelope["envelope_id"],
+            folder=target_folder,
+            subject=subject,
+            to=to,
+            date=date_header,
+        )
+    _idempotency_record(
+        journal,
+        idempotency_key,
+        fingerprint,
+        status="verified",
+        message_id=normalized_id,
+        envelope=envelope,
+    )
+    return envelope
+
+
 def save_draft(
     subject: str,
     to: str,
@@ -824,6 +1294,11 @@ def save_draft(
     folder: str | None = None,
     account: str | None = None,
     cc: str | None = None,
+    bcc: str | None = None,
+    in_reply_to: str | None = None,
+    references: Any = None,
+    allow_unthreaded: bool = False,
+    idempotency_key: str | None = None,
     from_addr: str | None = None,
     date: str | None = None,
     message_id: str | None = None,
@@ -848,88 +1323,40 @@ def save_draft(
     decoded SHA-256).  The result then also carries ``attachment_count``, ``attachments``,
     ``size_bytes`` and ``verified = "content"``.
 
-    Every draft size uses the binary stdin transport (threshold 0): in
-    Himalaya's non-TTY plain mode an argv ``MESSAGE`` is ignored and a large one
-    trips the Windows command-line limit.  The explicit ``-o plain`` output
-    format keeps the JSON branch from bypassing stdin, the payload is sent as
-    exact UTF-8 bytes (validated strictly at the seam, since upstream silently
-    truncates invalid bytes), and the APPEND is attempted exactly once.  A
-    classified ``HimalayaInvocationError`` becomes ``draft_save_failed`` with no
-    verification, no journal item and no argv fallback; every other exception
-    (e.g. a programming ``ValueError``) propagates unchanged.
+    Optional ``cc`` / ``bcc`` and explicit threading headers (``in_reply_to``,
+    ``references``) are supported.  A Re:/AW: Subject without threading headers fails
+    closed (``draft_unthreaded_reply_refused``) unless ``allow_unthreaded`` overrides
+    it explicitly.  A supplied ``idempotency_key`` (persisted in the draft journal)
+    returns the verified draft of a safe retry and fails closed on conflict or an
+    unverified prior state.  When ``from_addr`` is omitted the bound account's
+    configured email is used.
     """
-    _check_attachments_argument(attachments)
-    if attachments:
-        root, bound_account, prepared = _prepare_attachment_draft(
-            attachments=attachments,
-            workspace_root=workspace_root,
-            journal=journal,
-            account=account,
-            lease_id=lease_id,
-            conversation_id=conversation_id,
-            lock_root=lock_root,
-        )
-        raw_message, normalized_id, date_header = build_draft_message(
-            subject, to, body, from_addr=from_addr, cc=cc, date=date, message_id=message_id, attachments=prepared
-        )
-        target_folder = folder or resolve_drafts_folder(account=bound_account, folders=folders)
-        return _append_and_verify(
-            raw_message=raw_message,
-            normalized_id=normalized_id,
-            date_header=date_header,
-            subject=subject,
-            to=to,
-            body=body,
-            cc=cc,
-            from_addr=from_addr,
-            prepared=prepared,
-            folder=target_folder,
-            account=bound_account,
-            journal=journal,
-            action="save_draft",
-            record_item=True,
-        )
-    target_folder = folder or resolve_drafts_folder(account=account, folders=folders)
-    raw_message, normalized_id, date_header = build_draft_message(
+    unthreaded_override = _apply_reply_guard(subject, in_reply_to, references, allow_unthreaded)
+    return _save_composed_draft(
         subject,
         to,
         body,
         from_addr=from_addr,
         cc=cc,
+        bcc=bcc,
         date=date,
         message_id=message_id,
+        in_reply_to=in_reply_to,
+        references=references,
+        folder=folder,
+        account=account,
+        journal=journal,
+        folders=folders,
+        attachments=attachments,
+        workspace_root=workspace_root,
+        lease_id=lease_id,
+        conversation_id=conversation_id,
+        lock_root=lock_root,
+        idempotency_key=idempotency_key,
+        unthreaded_override=unthreaded_override,
+        encoded_headers=False,
+        action="save_draft",
     )
-    stdin_payload = raw_message.encode("utf-8") + _STDIN_TRANSPORT_TERMINATOR
-    try:
-        himalaya.run_himalaya(
-            ["message", "save", "-o", "plain", "-f", target_folder],
-            account=account,
-            stdin_bytes=stdin_payload,
-            stdin_v1_terminator=_STDIN_TRANSPORT_TERMINATOR,
-            max_retries=1,
-        )
-    except himalaya.HimalayaInvocationError as exc:
-        # Only the classified fail-loud runtime error becomes a ``DraftError``;
-        # programming errors (e.g. ``ValueError`` about a bad contract) keep
-        # propagating unchanged so they are never masked as a save failure.
-        raise DraftError(
-            DRAFT_SAVE_FAILED_REASON,
-            f"Draft APPEND to folder '{target_folder}' failed ({exc.reason_code}); "
-            "no verification or journal write was attempted.",
-        ) from exc
-    envelope = _resolve_saved_envelope(
-        target_folder, normalized_id, subject, to, date_header, account
-    )
-    if journal is not None:
-        journal.record(
-            action="save_draft",
-            envelope_id=envelope["envelope_id"],
-            folder=target_folder,
-            subject=subject,
-            to=to,
-            date=date_header,
-        )
-    return envelope
 
 
 def save_raw_draft(
@@ -1004,6 +1431,469 @@ def save_raw_draft(
     )
 
 
+def _parse_source_spec(source: Any) -> tuple[str, str]:
+    if not isinstance(source, str) or not source.strip() or "/" not in source:
+        raise DraftError(
+            DRAFT_SOURCE_INVALID_REASON,
+            "The source must be '<folder>/<envelope-id>'; refusing "
+            f"({DRAFT_SOURCE_INVALID_REASON}).",
+        )
+    folder, envelope_id = source.rsplit("/", 1)
+    if (
+        not folder.strip()
+        or not envelope_id.strip()
+        or folder != folder.strip()
+        or envelope_id != envelope_id.strip()
+        or "/" in envelope_id
+        or any(ord(character) < 32 for character in folder + envelope_id)
+    ):
+        raise DraftError(
+            DRAFT_SOURCE_INVALID_REASON,
+            "The source must be '<folder>/<envelope-id>' with non-empty parts; refusing "
+            f"({DRAFT_SOURCE_INVALID_REASON}).",
+        )
+    return folder, envelope_id
+
+
+def _read_source_message(source: Any, *, account: str | None) -> dict[str, Any]:
+    from . import draft_attachments as da
+
+    folder, envelope_id = _parse_source_spec(source)
+    try:
+        raw = himalaya.fetch_raw_message_eml(
+            envelope_id, folder=folder, account=account, max_bytes=da.MAX_READBACK_BYTES
+        )
+    except Exception as exc:  # noqa: BLE001 - classified source failure, no backend text
+        himalaya.raise_if_transport_blocked(exc)
+        raise DraftError(
+            DRAFT_SOURCE_INVALID_REASON,
+            "The source message could not be read for the derived draft; refusing "
+            f"({DRAFT_SOURCE_INVALID_REASON}).",
+        ) from None
+    try:
+        message = email.message_from_bytes(raw, policy=email.policy.SMTPUTF8)
+    except Exception:  # noqa: BLE001
+        message = None
+    if message is None:
+        raise DraftError(
+            DRAFT_SOURCE_INVALID_REASON,
+            "The source message could not be parsed for the derived draft; refusing "
+            f"({DRAFT_SOURCE_INVALID_REASON}).",
+        )
+
+    def header(name: str) -> str:
+        try:
+            return str(message.get(name) or "").strip()
+        except Exception:  # noqa: BLE001
+            return ""
+
+    raw_mid = header("Message-ID")
+    if not raw_mid:
+        raise DraftError(
+            DRAFT_SOURCE_INVALID_REASON,
+            "The source message has no Message-ID; threading cannot be preserved "
+            f"({DRAFT_SOURCE_INVALID_REASON}).",
+        )
+    body_text = ""
+    try:
+        body_part = message.get_body(preferencelist=("plain", "html"))
+        if body_part is not None:
+            content = body_part.get_content()
+            body_text = content if isinstance(content, str) else str(content or "")
+    except Exception:  # noqa: BLE001
+        body_text = ""
+    body_text = body_text.replace("\r\n", "\n").replace("\r", "\n")
+    return {
+        "folder": folder,
+        "envelope_id": envelope_id,
+        "raw_message_id": raw_mid,
+        "message_id": normalize_message_id(raw_mid),
+        "subject": header("Subject"),
+        "from": header("From"),
+        "reply_to": header("Reply-To"),
+        "to": header("To"),
+        "cc": header("Cc"),
+        "date": header("Date"),
+        "in_reply_to": header("In-Reply-To"),
+        "references": header("References"),
+        "body": body_text,
+    }
+
+
+def _address_pairs(value: Any) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    for name, address in email.utils.getaddresses([str(value or "")]):
+        if address:
+            pairs.append((name, address))
+    return pairs
+
+
+def _format_address_pairs(pairs: Iterable[tuple[str, str]]) -> str:
+    rendered: list[str] = []
+    for name, address in pairs:
+        if name:
+            rendered.append(email.utils.formataddr((name, address)))
+        else:
+            rendered.append(address)
+    return ", ".join(rendered)
+
+
+def _source_block(source: dict[str, Any], *, marker: str) -> str:
+    body_text = str(source.get("body") or "").rstrip("\n")
+    lines = [
+        f"----- {marker} -----",
+        f"From: {source['from']}",
+        f"Date: {source['date']}",
+        f"To: {source['to']}",
+        f"Subject: {source['subject']}",
+        "",
+        body_text,
+    ]
+    return "\n".join(lines)
+
+
+def _compose_body_with_source(body: str, source: dict[str, Any], *, marker: str) -> str:
+    new_text = str(body or "").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    block = _source_block(source, marker=marker)
+    if not new_text:
+        return block
+    return f"{new_text}\n\n{block}"
+
+
+def save_reply_draft(
+    source: str,
+    body: str = "",
+    *,
+    folder: str | None = None,
+    account: str | None = None,
+    cc: str | None = None,
+    bcc: str | None = None,
+    from_addr: str | None = None,
+    date: str | None = None,
+    message_id: str | None = None,
+    journal: "DraftJournal | None" = None,
+    folders: Iterable[Any] | None = None,
+    attachments: Sequence[Any] | None = None,
+    workspace_root: Any = None,
+    lease_id: str | None = None,
+    conversation_id: str | None = None,
+    lock_root: Any = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Compose and append a reply draft derived from ``<folder>/<envelope-id>``.
+
+    ``To`` is the source Reply-To (else From), ``Cc`` the source Cc without the
+    account's own address / duplicates, the Subject keeps an existing Re:/AW:
+    prefix or gains ``Re:``.  ``In-Reply-To`` is the exact raw source
+    Message-ID and ``References`` carries the source chain with the source id
+    appended when absent.  A fresh Message-ID is generated unless supplied.  The
+    new text stays on top of a deterministic original-message block.
+    """
+    from . import mime as mime_compiler
+
+    source_message = _read_source_message(source, account=account)
+    effective_from = from_addr or himalaya.resolve_himalaya_account_email(account)
+    reply_pairs = _address_pairs(source_message["reply_to"]) or _address_pairs(source_message["from"])
+    to_value = _format_address_pairs(reply_pairs) or source_message["from"]
+    own_addresses = {
+        address.lower()
+        for _name, address in _address_pairs(effective_from or "")
+    }
+    seen_addresses = {address.lower() for _name, address in reply_pairs} | own_addresses
+    cc_pairs: list[tuple[str, str]] = []
+    for name, address in _address_pairs(source_message["cc"]):
+        key = address.lower()
+        if key in seen_addresses:
+            continue
+        seen_addresses.add(key)
+        cc_pairs.append((name, address))
+    cc_value = cc if cc is not None else (_format_address_pairs(cc_pairs) or None)
+    subject_value = _reply_subject(source_message["subject"])
+    references = mime_compiler.split_reference_ids(source_message["references"])
+    return _save_composed_draft(
+        subject_value,
+        to_value,
+        _compose_body_with_source(body, source_message, marker="Ursprüngliche Nachricht"),
+        from_addr=effective_from,
+        cc=cc_value,
+        bcc=bcc,
+        date=date,
+        message_id=message_id,
+        in_reply_to=source_message["raw_message_id"],
+        references=references,
+        folder=folder,
+        account=account,
+        journal=journal,
+        folders=folders,
+        attachments=attachments,
+        workspace_root=workspace_root,
+        lease_id=lease_id,
+        conversation_id=conversation_id,
+        lock_root=lock_root,
+        idempotency_key=idempotency_key,
+        unthreaded_override=False,
+        encoded_headers=True,
+        action="save_reply_draft",
+    )
+
+
+def save_forward_draft(
+    source: str,
+    to: str,
+    body: str = "",
+    *,
+    folder: str | None = None,
+    account: str | None = None,
+    cc: str | None = None,
+    bcc: str | None = None,
+    from_addr: str | None = None,
+    date: str | None = None,
+    message_id: str | None = None,
+    journal: "DraftJournal | None" = None,
+    folders: Iterable[Any] | None = None,
+    attachments: Sequence[Any] | None = None,
+    workspace_root: Any = None,
+    lease_id: str | None = None,
+    conversation_id: str | None = None,
+    lock_root: Any = None,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    """Compose and append a forward draft derived from ``<folder>/<envelope-id>``.
+
+    No ``In-Reply-To``/``References`` headers are emitted.  The Subject keeps an
+    existing Fwd:/Re:/AW: prefix or gains ``Fwd:``; the explicit ``to`` is the
+    recipient and the body carries a ``Weitergeleitete Nachricht`` block with
+    the original headers and text below the new text.
+    """
+    source_message = _read_source_message(source, account=account)
+    effective_from = from_addr or himalaya.resolve_himalaya_account_email(account)
+    subject_value = _forward_subject(source_message["subject"])
+    return _save_composed_draft(
+        subject_value,
+        to,
+        _compose_body_with_source(body, source_message, marker="Weitergeleitete Nachricht"),
+        from_addr=effective_from,
+        cc=cc,
+        bcc=bcc,
+        date=date,
+        message_id=message_id,
+        in_reply_to=None,
+        references=None,
+        folder=folder,
+        account=account,
+        journal=journal,
+        folders=folders,
+        attachments=attachments,
+        workspace_root=workspace_root,
+        lease_id=lease_id,
+        conversation_id=conversation_id,
+        lock_root=lock_root,
+        idempotency_key=idempotency_key,
+        unthreaded_override=False,
+        encoded_headers=True,
+        action="save_forward_draft",
+    )
+
+
+def list_drafts(
+    *,
+    folder: str | None = None,
+    account: str | None = None,
+    folders: Iterable[Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Return a read-only verified list of drafts with attachment inventory.
+
+    The target Drafts folder is resolved when ``folder`` is omitted; the
+    envelope listing is read, and each draft's raw message is fetched bounded
+    and parsed to expose subject / to / date, raw + normalized Message-ID and
+    the attachment inventory (file name, content type, size, SHA-256).  This
+    function performs no mailbox mutation and writes no journal.
+    """
+    from . import draft_attachments as da
+
+    target_folder = folder or resolve_drafts_folder(account=account, folders=folders)
+    output = himalaya.run_himalaya(
+        [
+            "-o", "json", "envelope", "list", "-f", target_folder,
+            "-s", str(himalaya.UNIQUE_LOOKUP_ENVELOPE_WINDOW),
+        ],
+        account=account,
+        timeout=30,
+        max_retries=2,
+    )
+    if himalaya.profile_of(output) == himalaya.PROFILE_V3:
+        entries, _next_page = himalaya.decode_v3_envelope_output(output)
+    else:
+        text = output
+        if "[" in text:
+            text = text[text.find("["):]
+        parsed_entries = json.loads(text)
+        entries = [entry for entry in parsed_entries if isinstance(entry, dict)]
+    result: list[dict[str, Any]] = []
+    for entry in entries:
+        envelope_id = str(entry.get("id", ""))
+        if not envelope_id:
+            continue
+        raw_eml = himalaya.fetch_raw_message_eml(
+            envelope_id, folder=target_folder, account=account, max_bytes=da.MAX_READBACK_BYTES
+        )
+        message = email.message_from_bytes(raw_eml, policy=email.policy.SMTPUTF8)
+        raw_mid = str(message.get("Message-ID") or "").strip()
+        attachments: list[dict[str, Any]] = []
+        for part in message.iter_attachments():
+            payload = part.get_payload(decode=True)
+            if not isinstance(payload, bytes):
+                payload = b""
+            attachments.append(
+                {
+                    "filename": part.get_filename() or "",
+                    "content_type": part.get_content_type(),
+                    "size": len(payload),
+                    "sha256": hashlib.sha256(payload).hexdigest(),
+                }
+            )
+        result.append(
+            {
+                "envelope_id": envelope_id,
+                "folder": target_folder,
+                "subject": str(message.get("Subject") or ""),
+                "to": str(message.get("To") or ""),
+                "date": str(message.get("Date") or ""),
+                "message_id": normalize_message_id(raw_mid) if raw_mid else "",
+                "raw_message_id": raw_mid,
+                "attachments": attachments,
+            }
+        )
+    return result
+
+
+def validate_raw_draft(eml: Any, *, workspace_root: Any) -> dict[str, Any]:
+    """Purely validate one workspace zone ``.eml`` without any mailbox mutation.
+
+    Uses the existing Raw-EML profile / reader (bounded zone path, header and
+    MIME limits) and returns the structured summary (valid, Message-ID,
+    subject, to, date, attachment inventory with SHA-256).  No journal or
+    other file is written and no mailbox command is started.
+    """
+    from . import draft_attachments as da
+    from . import draft_raw_eml as dre
+
+    prepared = dre.load_raw_eml(workspace_root, eml)
+    attachments = [da.attachment_meta(item) for item in prepared.attachments]
+    return {
+        "valid": True,
+        "message_id": prepared.message_id,
+        "subject": prepared.subject,
+        "to": prepared.to,
+        "date": prepared.date,
+        "attachment_count": len(attachments),
+        "attachments": attachments,
+        "line_endings": prepared.line_endings,
+        "normalized": prepared.normalized,
+        "size_bytes": prepared.size_bytes,
+        "source_path": prepared.source_path,
+    }
+
+
+def _delete_draft_v3_uidplus(
+    envelope_id: str,
+    target_folder: str,
+    account: str | None,
+    journal: "DraftJournal | None",
+) -> dict[str, Any]:
+    """ID-selective v3 delete on a UIDPLUS-capable server with guardrails.
+
+    Preflight lists the folder, requires the target present and aborts on any
+    foreign ``\\Deleted`` flag.  Exactly one bounded ``imap store`` flags the
+    target UID; a post-store listing proves only the target is flagged before the
+    one bounded ``imap raw`` ``SELECT "<folder>"`` + ``UID EXPUNGE <uid-set>``
+    script runs.  A post-expunge listing proves the target disappeared while all
+    other envelopes stayed intact.  Every deviation raises
+    ``expunge_selection_failed`` before any further write.
+    """
+    env_id = str(envelope_id)
+    if not env_id.isascii() or not env_id.isdigit():
+        raise _selection_failed("preflight", "the target UID is not numeric")
+    if (
+        not target_folder
+        or '"' in target_folder
+        or "\\" in target_folder
+        or any(ord(char) < 32 for char in target_folder)
+    ):
+        raise _selection_failed("preflight", "the target folder cannot be expressed in a bounded SELECT script")
+
+    try:
+        preflight_entries = _v3_list_folder_entries(target_folder, account)
+    except Exception as exc:  # noqa: BLE001 - classified guardrail failure
+        himalaya.raise_if_transport_blocked(exc)
+        raise _selection_failed("preflight", "the target folder could not be listed") from None
+    preflight_ids = [str(entry.get("id", "")) for entry in preflight_entries]
+    if preflight_ids.count(env_id) != 1:
+        raise _selection_failed("preflight", "the target envelope is missing or ambiguous in the folder")
+    foreign_deleted = [
+        str(entry.get("id", ""))
+        for entry in preflight_entries
+        if str(entry.get("id", "")) != env_id and _entry_is_deleted(entry)
+    ]
+    if foreign_deleted:
+        raise _selection_failed(
+            "preflight", "foreign envelopes already carry the \\Deleted flag"
+        )
+
+    himalaya.run_himalaya(
+        [
+            "imap", "store", "-f", target_folder,
+            "+FLAGS.SILENT", "(\\Deleted)", env_id,
+        ],
+        account=account,
+    )
+
+    try:
+        post_store_entries = _v3_list_folder_entries(target_folder, account)
+    except Exception as exc:  # noqa: BLE001 - classified guardrail failure
+        himalaya.raise_if_transport_blocked(exc)
+        raise _selection_failed("post-store", "the flagged state could not be verified") from None
+    flagged_ids = sorted(
+        str(entry.get("id", ""))
+        for entry in post_store_entries
+        if _entry_is_deleted(entry)
+    )
+    if flagged_ids != [env_id]:
+        raise _selection_failed(
+            "post-store", "the \\Deleted flag is not set on exactly the target UID"
+        )
+
+    expunge_script = f'SELECT "{target_folder}"\r\nUID EXPUNGE {env_id}'
+    himalaya.run_himalaya(["imap", "raw", expunge_script], account=account)
+
+    try:
+        post_expunge_entries = _v3_list_folder_entries(target_folder, account)
+    except Exception as exc:  # noqa: BLE001 - classified guardrail failure
+        himalaya.raise_if_transport_blocked(exc)
+        raise _selection_failed("post-expunge", "the post-expunge folder state could not be listed") from None
+    post_expunge_ids = [str(entry.get("id", "")) for entry in post_expunge_entries]
+    expected_remaining = [candidate for candidate in preflight_ids if candidate != env_id]
+    if env_id in post_expunge_ids:
+        raise _selection_failed("post-expunge", "the target UID survived the UID EXPUNGE")
+    if any(candidate not in post_expunge_ids for candidate in expected_remaining):
+        raise _selection_failed("post-expunge", "a non-target envelope disappeared")
+    if any(candidate not in expected_remaining for candidate in post_expunge_ids):
+        raise _selection_failed("post-expunge", "the folder contents changed unexpectedly")
+
+    if journal is not None:
+        journal.record(action="delete_draft", envelope_id=env_id, folder=target_folder)
+    return {
+        "envelope_id": env_id,
+        "folder": target_folder,
+        "deleted": True,
+        "expunged": True,
+        "expunge_mode": "uidplus",
+        "uidplus": True,
+        "flagged_uids": [env_id],
+        "expunged_uids": [env_id],
+    }
+
+
 def delete_draft(
     envelope_id: str,
     *,
@@ -1014,16 +1904,24 @@ def delete_draft(
 ) -> dict[str, Any]:
     """Delete a draft via ``\\Deleted`` + EXPUNGE (never a UID MOVE).
 
-    The ``\\Deleted`` system flag is set in place (``flag add deleted``); only the
-    following ``folder expunge`` removes the message.  ``message delete`` is
-    deliberately not used: for a non-trash folder Himalaya would move the message
-    to the trash folder, which is exactly the forbidden UID MOVE.
+    Under the v1 profile the ``\\Deleted`` system flag is set in place
+    (``flag add deleted``) and ``folder expunge`` removes the message;
+    ``message delete`` is deliberately not used because it moves a non-trash
+    message to the trash folder (UID MOVE).
 
-    Under the resolved Himalaya v3 profile the operation is refused before any
-    mailbox command with ``himalaya_expunge_unsupported``: v3 has no in-place
-    expunge, and a ``message delete``/move-to-Trash is never substituted.
+    Under the resolved Himalaya v3 profile the server ``UIDPLUS`` capability is
+    probed explicitly (cached) and an absent capability fails closed with
+    ``expunge_uidplus_unsupported`` before any write.  With UIDPLUS, exactly one
+    bounded ``imap store`` flags the target UID and one bounded ``imap raw``
+    ``SELECT "<folder>"`` + ``UID EXPUNGE <uid-set>`` script removes it after
+    preflight/postflight guardrails (``expunge_selection_failed`` on deviation).
     """
-    _raise_if_expunge_unsupported()
+    if _resolved_profile_is_v3():
+        _require_uidplus_capability(account)
+        target_folder = folder or resolve_drafts_folder(account=account, folders=folders)
+        return _delete_draft_v3_uidplus(
+            str(envelope_id), target_folder, account, journal
+        )
     target_folder = folder or resolve_drafts_folder(account=account, folders=folders)
     env_id = str(envelope_id)
     himalaya.run_himalaya(
@@ -1252,11 +2150,28 @@ def _finish_replace(
         _try_attempt(journal, normalized_id, status="replaced", old_status="old_draft_not_found")
         return result
     try:
-        delete_draft(old_ids[0], folder=target_folder, account=bound_account, folders=folders)
+        delete_result = delete_draft(
+            old_ids[0], folder=target_folder, account=bound_account, folders=folders
+        )
     except Exception as exc:  # noqa: BLE001 - no backend text in the error
         himalaya.raise_if_transport_blocked(exc)
+        if (
+            isinstance(exc, DraftError)
+            and getattr(exc, "reason_code", None) == EXPUNGE_SELECTION_FAILED_REASON
+        ):
+            _try_attempt(journal, normalized_id, status="old_delete_failed")
+            raise DraftPartialError(
+                EXPUNGE_SELECTION_FAILED_REASON,
+                f"The new draft (envelope {new_envelope['envelope_id']}) is appended and verified, but the old "
+                f"draft was not deleted: {EXPUNGE_SELECTION_FAILED_REASON} during the UIDPLUS delete step "
+                f"({str(exc)[:300]}). Both drafts may now exist; the journal names both.",
+                new_envelope=new_envelope,
+            ) from None
         raise partial("the delete step failed", "old_delete_failed") from None
     result.update({"old_deleted": True, "old_status": "deleted", "resolved_old_envelope_id": old_ids[0]})
+    for evidence_key in ("expunge_mode", "uidplus", "flagged_uids", "expunged_uids"):
+        if evidence_key in delete_result:
+            result[evidence_key] = delete_result[evidence_key]
     if not _try_attempt(journal, normalized_id, status="replaced", old_status="deleted"):
         raise DraftPartialError(
             DRAFT_JOURNAL_WRITE_FAILED_REASON,
@@ -1308,12 +2223,16 @@ def replace_draft(
       required, and the old draft is deleted only after the new mail was verified and the old
       draft was re-resolved by its Message-ID.
 
-    Under the resolved Himalaya v3 profile the whole replace is refused before
-    any write with ``himalaya_expunge_unsupported``: the mandatory delete step
-    has no v3 expunge, so no replacement draft is appended and no mailbox write
-    starts.
+    Under the resolved Himalaya v3 profile the server ``UIDPLUS`` capability is
+    probed explicitly **before** any replacement APPEND; an absent capability
+    fails closed with ``expunge_uidplus_unsupported`` and starts no write.  With
+    UIDPLUS the new draft is appended and verified, then the old target is
+    deleted through the same selective ``imap store`` + ``imap raw`` ``UID
+    EXPUNGE`` path (preflight/postflight guardrails, ``expunge_selection_failed``
+    on deviation).
     """
-    _raise_if_expunge_unsupported()
+    if _resolved_profile_is_v3():
+        _require_uidplus_capability(account)
     if attachments is not ATTACHMENTS_UNSPECIFIED and attachments is not None:
         return _replace_with_explicit_attachments(
             old_envelope_id,
@@ -1495,6 +2414,42 @@ class DraftJournal:
         entry["status"] = str(status)
         entry["updated_at"] = utc_now_iso()
         attempts[key] = entry
+        self._save()
+        return entry
+
+    def idempotency_entry(self, key: str) -> dict[str, Any] | None:
+        """Return the persisted idempotency record for ``key``, or ``None``."""
+        entries = self.run.get("idempotency")
+        if not isinstance(entries, dict):
+            return None
+        entry = entries.get(str(key))
+        return dict(entry) if isinstance(entry, dict) else None
+
+    def record_idempotency(
+        self,
+        key: str,
+        *,
+        fingerprint: str,
+        status: str,
+        message_id: str | None = None,
+        envelope: dict[str, Any] | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist one idempotency-key state transition (metadata only, no content)."""
+        entries = self.run.setdefault("idempotency", {})
+        previous = entries.get(str(key))
+        entry: dict[str, Any] = dict(previous) if isinstance(previous, dict) else {"created_at": utc_now_iso()}
+        entry["key"] = str(key)
+        entry["fingerprint"] = str(fingerprint)
+        entry["status"] = str(status)
+        if message_id is not None:
+            entry["message_id"] = normalize_message_id(message_id)
+        if envelope is not None:
+            entry["envelope"] = dict(envelope)
+        if reason is not None:
+            entry["reason"] = str(reason)
+        entry["updated_at"] = utc_now_iso()
+        entries[str(key)] = entry
         self._save()
         return entry
 

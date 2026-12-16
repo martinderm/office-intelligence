@@ -12,11 +12,12 @@ Contract encoded here (binding decisions of the HV3-1 dispatch):
   payload on stdin (no ``-o plain``), ``message copy -f <src> -t <tgt> <id>``,
   ``message delete -m <f> <id>``;
 * the global ``-a`` sits after ``-c`` and before the subcommand;
-* v3 has **no ID-selective expunge**: ``imap expunge <MAILBOX>`` is IMAP-only
-  and acts mailbox-wide, and ``message delete`` inside the trash folder is
-  permanent.  ``delete_draft`` and the delete step of ``replace_draft`` therefore
-  fail closed with ``himalaya_expunge_unsupported`` before any write and never
-  degrade to ``message delete``/move-to-Trash;
+* v3 has no blanket expunge ban anymore, but ID-selective deletion requires the
+  server capability ``UIDPLUS``.  Without it, ``delete_draft`` and the delete
+  step of ``replace_draft`` fail closed with ``expunge_uidplus_unsupported``
+  before any write and never degrade to ``message delete``/move-to-Trash or a
+  mailbox-wide expunge.  With it, the bounded ``imap store`` + ``imap raw``
+  UID EXPUNGE path is used (see ``test_issue184_uidplus_expunge.py``);
 * v3 has no ``envelope thread``; the skip map is derived from the listing and a
   malformed/error/paging failure only disables the accelerator (``{}``);
 * search translates only the documented existing forms (``subject <q>``,
@@ -234,22 +235,29 @@ class V3DraftSeamsTests(unittest.TestCase):
         self.assertTrue(payload.endswith(b"\r\n"))
         self.assertFalse(payload.endswith(b"\r\n\r\n"), "no extra empty line from the v1 terminator")
 
-    def test_delete_draft_fails_closed_without_any_write(self) -> None:
-        transport = V3MailboxTransport()
+    def test_delete_draft_fails_closed_without_any_write_when_uidplus_is_absent(self) -> None:
+        transport = V3MailboxTransport(uidplus=False)
         with patched_himalaya(transport), tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(drafts.DraftError) as raised:
                 client.op_delete_draft(
                     "41", folder="Drafts", account="demo", data_dir=Path(temporary)
                 )
-        self.assertEqual("himalaya_expunge_unsupported", raised.exception.reason_code)
-        self.assertEqual([], mailbox_commands(transport), "the refusal must precede every mailbox command")
+        self.assertEqual("expunge_uidplus_unsupported", raised.exception.reason_code)
+        write_shaped = [
+            argv
+            for argv in mailbox_commands(transport)
+            if parse_command(argv).name
+            in {"message add", "message copy", "message move", "message delete", "flag add", "folder expunge", "imap store", "imap expunge"}
+            or (parse_command(argv).name == "imap raw" and parse_command(argv).positionals != ["CAPABILITY"])
+        ]
+        self.assertEqual([], write_shaped, "no append, flag, delete, store or expunge may start before the refusal")
         self.assertTrue(
             transport.version_calls,
             "the guard must resolve the real profile through the bounded --version probe",
         )
 
-    def test_replace_draft_fails_closed_before_any_write(self) -> None:
-        transport = V3MailboxTransport()
+    def test_replace_draft_fails_closed_before_any_write_when_uidplus_is_absent(self) -> None:
+        transport = V3MailboxTransport(uidplus=False)
         transport.add_envelope("Drafts", v3_envelope("41", message_id="old@example.org", subject="Alt"))
         transport.register_eml("41", minimal_eml("old@example.org"))
         with patched_himalaya(transport), tempfile.TemporaryDirectory() as temporary:
@@ -263,19 +271,24 @@ class V3DraftSeamsTests(unittest.TestCase):
                     account="demo",
                     data_dir=Path(temporary),
                 )
-        self.assertEqual("himalaya_expunge_unsupported", raised.exception.reason_code)
+        self.assertEqual("expunge_uidplus_unsupported", raised.exception.reason_code)
         write_shaped = [
             argv
             for argv in mailbox_commands(transport)
-            if parse_command(argv).name in {
+            if parse_command(argv).name
+            in {
                 "message add",
                 "message copy",
+                "message move",
                 "message delete",
                 "flag add",
                 "folder expunge",
+                "imap store",
+                "imap expunge",
             }
+            or (parse_command(argv).name == "imap raw" and parse_command(argv).positionals != ["CAPABILITY"])
         ]
-        self.assertEqual([], write_shaped, "no append, flag, delete or expunge may start before the refusal")
+        self.assertEqual([], write_shaped, "no append, flag, delete, store or expunge may start before the refusal")
 
 
 class StdinTerminatorTests(unittest.TestCase):
@@ -294,27 +307,27 @@ class StdinTerminatorTests(unittest.TestCase):
 
 
 class V3ExpungeWordingTests(unittest.TestCase):
-    """The refusal explains the real v3 limit, not an absolute "no expunge"."""
+    """Without UIDPLUS the refusal names the real capability; folder/imap expunge still fail closed."""
 
-    #: The three facts a fail-closed refusal must name precisely.
+    #: The facts a mailbox-wide expunge refusal must name precisely.
     FRAGMENTS = ("no ID-selective expunge", "IMAP-only", "mailbox-wide")
 
     def assert_precise_limit(self, message: str) -> None:
         for fragment in self.FRAGMENTS:
             self.assertIn(fragment, message, f"imprecise v3 expunge wording: {message!r}")
 
-    def test_delete_draft_message_names_the_real_v3_limit(self) -> None:
-        transport = V3MailboxTransport()
+    def test_delete_draft_message_names_the_missing_uidplus_capability(self) -> None:
+        transport = V3MailboxTransport(uidplus=False)
         with patched_himalaya(transport), tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(drafts.DraftError) as raised:
                 client.op_delete_draft(
                     "41", folder="Drafts", account="demo", data_dir=Path(temporary)
                 )
-        self.assertEqual("himalaya_expunge_unsupported", raised.exception.reason_code)
-        self.assert_precise_limit(str(raised.exception))
+        self.assertEqual("expunge_uidplus_unsupported", raised.exception.reason_code)
+        self.assertIn("UIDPLUS", str(raised.exception))
 
-    def test_replace_draft_message_names_the_real_v3_limit(self) -> None:
-        transport = V3MailboxTransport()
+    def test_replace_draft_message_names_the_missing_uidplus_capability(self) -> None:
+        transport = V3MailboxTransport(uidplus=False)
         with patched_himalaya(transport), tempfile.TemporaryDirectory() as temporary:
             with self.assertRaises(drafts.DraftError) as raised:
                 client.op_replace_draft(
@@ -326,8 +339,8 @@ class V3ExpungeWordingTests(unittest.TestCase):
                     account="demo",
                     data_dir=Path(temporary),
                 )
-        self.assertEqual("himalaya_expunge_unsupported", raised.exception.reason_code)
-        self.assert_precise_limit(str(raised.exception))
+        self.assertEqual("expunge_uidplus_unsupported", raised.exception.reason_code)
+        self.assertIn("UIDPLUS", str(raised.exception))
 
     def test_folder_expunge_refusal_names_the_real_v3_limit(self) -> None:
         transport = V3MailboxTransport()

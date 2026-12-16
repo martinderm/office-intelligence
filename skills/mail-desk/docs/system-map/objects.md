@@ -261,7 +261,13 @@ Jeder Eintrag unter `entries` erzwingt exakt folgende 17 Felder:
   `recorded_at`; beim Ersetzen zusätzlich `old_envelope_id` und `crash_window`
   (der dokumentierte Text zum neuen-erst-dann-löschen-Fenster). `to` ist der
   Empfänger der Entwurfsnachricht, wie er ins APPEND ging — nicht zu verwechseln
-  mit dem `to`/`cc` der klassifizierten Originalmail.
+  mit dem `to`/`cc` der klassifizierten Originalmail. Die v3-UIDPLUS-Löschung
+  (Option (a), Issue #184) ändert das Journal-Schema nicht; die
+  Capability-Probe (`imap raw CAPABILITY`) wird nur pro aufgelöster
+  Installation/Profil/Config/Account im Prozess gecacht, nicht persistiert.
+  `delete_draft`/`replace_draft` liefern additiv `expunge_mode`, `uidplus`,
+  `flagged_uids`, `expunged_uids`; `expunge_uidplus_unsupported` und
+  `expunge_selection_failed` stoppen vor weiteren Writes.
 * **Integrität (fail-closed):** Ein unlesbares Journal oder eine ungültige
   Root-Form endet mit `DraftJournalCorruptedError` (`draft_journal_corrupted`);
   die Datei wird nie stillschweigend überschrieben oder geleert.
@@ -301,6 +307,23 @@ Jeder Eintrag unter `entries` erzwingt exakt folgende 17 Felder:
   `subject`, `to`, `date`, `message_id`, `attachment_count`, `attachments`, `size_bytes`,
   `verified = "content"`) plus `source` (`path`, `line_endings`, `normalized`, `source_sha256`,
   `normalized_sha256`).
+* **Issue #100-Erweiterungen (Schema bleibt `1`):**
+  - `runs.<run_id>.idempotency.<key>`: `key`, `fingerprint` (SHA-256 der kanonischen
+    Anfrage-Metadaten inkl. Anhang-Metas), `status` (`pending`/`verified`/`unverified`),
+    optional `message_id`, `envelope` (nur Metadaten/Ergebnis-Envelope), `reason`,
+    `created_at`/`updated_at` — für sicheren Retry ohne zweiten APPEND.
+  - Draft-Envelope-/Ergebnisverträge additiv: `raw_message_id` (exakte v3-Originalschreibweise)
+    neben normalisierter `message_id`; `unthreaded_override` bei explizitem Override;
+    `idempotency_reused` bei sicherer Wiederverwendung.
+  - Read-only-Ergebnisse: `validate_raw_draft` (`valid`, `message_id`, `subject`, `to`, `date`,
+    `attachment_count`, `attachments` mit `filename`/`content_type`/`size`/`sha256`,
+    `line_endings`, `normalized`, `size_bytes`, `source_path`) und `list_drafts`-Einträge
+    (`envelope_id`, `folder`, `subject`, `to`, `date`, `message_id`, `raw_message_id`,
+    `attachments` mit `filename`/`content_type`/`size`/`sha256`).
+  - Gemeinsamer MIME-Compiler [`scripts/core/mime.py`](../../scripts/core/mime.py):
+    `build_message(...)` → `(raw_message, normalized_message_id, date_header)` mit
+    `raw_message_id`-erhaltenden Threading-Headern, `build_references`/`format_references`/
+    `split_reference_ids`; Legacy-Modus für `build_draft_message`.
 
 ### 5.4b Batch-Recovery-Journal (`batch-recovery-journal.json`) — Delete-Felder
 * **Dateipfad:** `data/mail-desk/batch-recovery-journal.json`

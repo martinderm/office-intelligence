@@ -248,10 +248,15 @@ ausschließlich hier (Null-Informationsverlust, zitierfähige Anker).
    von 2026-11-27 mit Pflichtkey `messageId` `string|null`; die Top-Level-Arrayform
    bleibt als Kompatibilitätsform akzeptiert) tragen
    alle Aufrufstellen; v3 hat kein `envelope thread` (Map aus der Liste) und kein
-   ID-selektives Expunge (`imap expunge <MAILBOX>` ist IMAP-only und mailbox-weit,
-   `message delete` ist nur in Trash endgültig; `delete_draft`/`replace_draft`
-   lösen das Profil über die gecachte Probe auf und verweigern mit
-   `himalaya_expunge_unsupported` vor jedem Write). `create-mailbox` /
+   mailbox-weites Expunge (`imap expunge <MAILBOX>` ist IMAP-only und mailbox-weit,
+   `message delete` ist nur in Trash endgültig). `delete_draft`/`replace_draft`
+   nutzen unter v3 die explizit gecachte `UIDPLUS`-Capability-Probe (`imap raw`),
+   flaggen genau die Ziel-UID per begrenztem `imap store` und entfernen sie per
+   `SELECT "<folder>"` + `UID EXPUNGE <uid-set>` nur nach bestandenen
+   Preflight-/Postflight-Guards; fehlendes UIDPLUS liefert
+   `expunge_uidplus_unsupported` vor jedem Write, jede Auswahlabweichung
+   `expunge_selection_failed` ohne weiteren Write (v1: `flag add deleted` +
+   `folder expunge`). `create-mailbox` /
    `ensure-mailbox` legt fehlende Ordnerstufen idempotent an (v3 via
    `mailbox create [--parent <parent>] <name>`, v1 via `folder create <path>`,
    Delimiter aus Folder-Antwort oder `--delimiter`). Ein Move läuft unter v3
@@ -1270,4 +1275,11 @@ Tests: `skills/mail-desk/tests/test_sent_ledger_adapter.py`,
 - **Reconcile (`modes/reconcile.py`):** Cross-folder `copy_as_move` mit `check_folders=True` und `folder_verified=True` protokolliert `source_present: bool | None` und liefert bei `source_present=True` den Zustand `recovery_state="needs_source_cleanup"` (ohne Journal-Abschluss auf `"complete"`).
 - **Progress-Settlement (`core/progress.py`):** Legacy-`running`-Einträge ohne gültige `pid` bleiben bei reinen Leseaufrufen unverändert und werden erst beim Start eines neuen `BatchProgressTracker` mit abweichender `run_id` auf `"aborted"` gesetzt (tote `pid`s werden weiterhin jederzeit bereinigt).
 - **Verweise:** [Mail-Desk L2](../../skills/mail-desk/docs/system-map/README.md#issue-111--source-message-id-guard-reconcile-source_present--stale-runner-progressjson), [CLI-Operations](../../skills/mail-desk/references/cli-operations.md), Tests: `skills/mail-desk/tests/test_issue111_source_guard_reconcile.py`.
+
+### Issue #100 - Draft-Pfad: MIME-Compiler, Reply/Forward, Threading-Guard, Idempotenz, Dry-Run & Liste
+
+- **Gemeinsamer Compiler:** `skills/mail-desk/scripts/core/mime.py::build_message` kompiliert `save_draft`/`save_reply_draft`/`save_forward_draft`: `Message-ID`/`In-Reply-To`/`References` als exakte ASCII-Literale ohne RFC 2047, deduplizierte References mit Quell-ID-Anhang, RFC-2047-Kodierung für Nicht-ASCII-Betreff/Anzeigenamen; der Legacy-Modus erhält das byte-identische `build_draft_message`-Verhalten.
+- **Reply/Forward & Guard:** `save_reply_draft` leitet To/Cc/Betreff (`Re:`/`AW:` bleibt) und die Threading-Kette aus `<folder>/<id>` ab; `save_forward_draft` nutzt `Weitergeleitete Nachricht` ohne Threading-Header. `save-draft` unterstützt `--cc`/`--bcc`/`--in-reply-to`/`--references`, `From` aus der gebundenen Account-Config sowie `--allow-unthreaded`; ein `Re:`/`AW:`-Betreff ohne Threading-Header endet fail-closed mit `draft_unthreaded_reply_refused` (`unthreaded_override` nur bei explizitem Override). `--idempotency-key` reuse verified drafts ohne zweiten APPEND und fail-closed bei `draft_idempotency_conflict`/`draft_idempotency_state_ambiguous`.
+- **Read-only & Lookup:** `validate-raw-draft --eml` ist ein reiner Dry-run (null Mailbox-/Journal-Writes), `list-drafts` liefert Betreff/To/Datum plus Anhang-Inventar (Dateiname, MIME, SHA-256) ohne Mutation. `find_envelopes_by_message_id` beendet bei unvollständiger v1-Listung sofort ohne Header-Reads und nutzt unter v3 die strukturierte Suche `envelope search mid:<normalized>` (fail-closed) auch in `verify_in_target_folder`; der Read-Pfad bewahrt `raw_message_id` exakt neben normalisierter `message_id`.
+- **Verweise:** [Mail-Desk L2](../../skills/mail-desk/docs/system-map/README.md), [CLI-Operations](../../skills/mail-desk/references/cli-operations.md), [Drafts & Attachments](../../skills/mail-desk/references/drafts-and-attachments.md), Tests: `skills/mail-desk/tests/test_issue100_draft_path.py`.
 

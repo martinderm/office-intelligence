@@ -527,10 +527,13 @@ def split_parts(message: Any) -> tuple[Any, list[Any]]:
 
 
 #: Headers that must occur at most once (a second occurrence makes the identity / recipients ambiguous).
-_SINGLETON_HEADERS = ("Message-ID", "Subject", "To", "Cc", "From", "Date", "MIME-Version", "Content-Type")
+_SINGLETON_HEADERS = (
+    "Message-ID", "Subject", "To", "Cc", "Bcc", "From", "Date", "In-Reply-To", "References",
+    "MIME-Version", "Content-Type",
+)
 
-#: Recipient / routing headers a draft built by this module never carries.
-_NEVER_EXPECTED_HEADERS = ("Bcc", "Sender", "Reply-To")
+#: Recipient / routing headers a draft built by this module never carries unexpectedly.
+_NEVER_EXPECTED_HEADERS = ("Sender", "Reply-To")
 
 
 def _all_defects(message: Any) -> list[Any]:
@@ -574,18 +577,22 @@ def compare_stored_message(
     to: str,
     body: str,
     cc: str | None = None,
+    bcc: str | None = None,
     from_addr: str | None = None,
     date: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
     attachments: Sequence[DraftAttachment] = (),
 ) -> list[str]:
     """Compare a stored message semantically with the intended draft.
 
     Returns a list of content-free problem codes; empty means every compared aspect matches:
     parser defects (none allowed), duplicate identity / recipient headers, expected headers
-    (Message-ID, Subject, To, Cc, From, Date), absence of unintended recipient headers (Cc / From when
-    not intended, Bcc, Sender, Reply-To, Resent-*), plain text, MIME structure (flat
-    ``multipart/mixed`` exactly when attachments are intended), attachment count, and per attachment
-    file name, content type, ``attachment`` disposition and the decoded bytes (length and SHA-256).
+    (Message-ID, Subject, To, Cc, Bcc, From, Date, In-Reply-To, References), absence of
+    unintended headers (Cc / Bcc / From / threading headers when not intended, Sender,
+    Reply-To, Resent-*), plain text, MIME structure (flat ``multipart/mixed`` exactly when
+    attachments are intended), attachment count, and per attachment file name, content
+    type, ``attachment`` disposition and the decoded bytes (length and SHA-256).
     This is a semantic comparison, not byte equality of arbitrary raw messages.
     """
     from .common import normalize_message_id
@@ -603,7 +610,13 @@ def compare_stored_message(
     for name, expected in (("Subject", subject), ("To", to)):
         if _squash(message.get(name)) != _squash(expected):
             problems.append(f"header:{name}")
-    for name, expected in (("Cc", cc), ("From", from_addr)):
+    for name, expected in (
+        ("Cc", cc),
+        ("Bcc", bcc),
+        ("From", from_addr),
+        ("In-Reply-To", in_reply_to),
+        ("References", references),
+    ):
         present = _header_count(message, name) > 0
         if expected:
             if _squash(message.get(name)) != _squash(expected):

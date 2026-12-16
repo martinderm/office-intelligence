@@ -13,13 +13,16 @@ Für direkte Mailbox-, Ordner-, Lese- und Entwurfsoperationen **immer** den dete
 | :--- | :--- |
 | Ordner / Envelopes / Lesen | `mail_desk_himalaya_client.py --account <acc> list-folders \| list-envelopes -f INBOX \| read <id>` |
 | Suchen / Move / Copy / Delete | `mail_desk_himalaya_client.py --account <acc> search -q "..." \| move <id> -t <Ziel> \| copy <id> -t <Ziel> \| delete <id>` |
-| Text-/Anhang-Entwurf (`save_draft`) | `mail_desk_himalaya_client.py --account <acc> save-draft -t <to> -s "<subj>" -b "<body>" [--attach PATH ...]` |
+| Text-/Anhang-Entwurf (`save_draft`) | `mail_desk_himalaya_client.py --account <acc> save-draft -t <to> -s "<subj>" -b "<body>" [--cc ...] [--bcc ...] [--in-reply-to <mid>] [--references "<mid> ..."] [--allow-unthreaded] [--idempotency-key <key>] [--attach PATH ...]` |
+| Antwort-/Weiterleitungsentwurf | `mail_desk_himalaya_client.py --account <acc> save-reply-draft --source <folder>/<id> -b "<body>" [--attach PATH ...]` / `save-forward-draft --source <folder>/<id> -t <to> -b "<body>"` |
+| Entwurf prüfen / auflisten (read-only) | `mail_desk_himalaya_client.py --account <acc> validate-raw-draft --eml <zone-path.eml>` / `list-drafts [--folder Drafts]` |
 | Entwurf ersetzen / löschen | `mail_desk_himalaya_client.py --account <acc> replace-draft <id> ... [--attach PATH \| --drop-attachments --old-message-id <mid>]` / `delete-draft <id>` |
 | Vorbereitete Rohmail (`save_raw_draft`) | `mail_desk_himalaya_client.py --account <acc> save-raw-draft --eml <zone-path.eml> [--lease-id <id>]` |
 | Gebundene Diagnose (opt-in) | `mail_desk_himalaya_client.py --account <acc> diagnose-draft --request <req.json> --review <rev.json> --opt-in` |
 
-- **Nicht zu verwechseln (`DraftManifest` vs. `save_draft`):** `DraftManifest` ist das reviewbare Batch-Artefakt von `draft` (`expected_count`/`allow_fewer`/Review-Hash); `save_draft` (`save-draft`) und `save_raw_draft` (`save-raw-draft`) legen einzelne **ungesendete** Entwürfe in den Drafts-Ordner (kein Senden/SMTP, kein Batch-Approval-Gate).
-- **Anhangs- & Raw-EML-Grenzen:** Maximal **5** Dateien à höchstens **3 MiB**, serialisierte MIME-Mail (CRLF) höchstens **10 MiB**; Quellen nur aus `memory/references`, `memory/evidence`, `memory/cloud`, `data/` (nie `data/mail-desk/`), mit aktiver Workspace-Lease und gebundenem `account`. Es gibt **keinen zweiten Schreibpfad**; Detailregeln (inkl. v3-`himalaya_expunge_unsupported` und `diagnose-draft`) stehen in [`references/drafts-and-attachments.md`](references/drafts-and-attachments.md).
+- **Nicht zu verwechseln (`DraftManifest` vs. `save_draft`):** `DraftManifest` ist das reviewbare Batch-Artefakt von `draft` (`expected_count`/`allow_fewer`/Review-Hash); `save_draft` (`save-draft`), `save_reply_draft` (`save-reply-draft`), `save_forward_draft` (`save-forward-draft`) und `save_raw_draft` (`save-raw-draft`) legen einzelne **ungesendete** Entwürfe in den Drafts-Ordner (kein Senden/SMTP, kein Batch-Approval-Gate).
+- **Reply-Threading-Regel:** Antwortentwürfe setzen immer `In-Reply-To` (exakte rohe Quell-Message-ID) und `References` (Quellkette, Quelle angehängt falls fehlend) — über `save-reply-draft`/`save_reply_draft` oder explizit `--in-reply-to`/`--references`. Ein `save-draft` mit `Re:`/`AW:`-Betreff ohne Threading-Header endet fail-closed (`draft_unthreaded_reply_refused`), außer der Aufrufer setzt ausdrücklich `--allow-unthreaded`; `validate-raw-draft` prüft eine Rohmail rein lesend, `list-drafts` liefert die verifizierte Entwurfsliste inklusive Anhang-Inventar.
+- **Anhangs- & Raw-EML-Grenzen:** Maximal **5** Dateien à höchstens **3 MiB**, serialisierte MIME-Mail (CRLF) höchstens **10 MiB**; Quellen nur aus `memory/references`, `memory/evidence`, `memory/cloud`, `data/` (nie `data/mail-desk/`), mit aktiver Workspace-Lease und gebundenem `account`. Es gibt **keinen zweiten Schreibpfad**; Detailregeln (inkl. v3-UIDPLUS-Löschung mit `expunge_uidplus_unsupported`/`expunge_selection_failed` und `diagnose-draft`) stehen in [`references/drafts-and-attachments.md`](references/drafts-and-attachments.md).
 
 ### Betriebsarten-Matrix (Runner & CLI-Wrapper)
 
@@ -64,7 +67,7 @@ Für direkte Mailbox-, Ordner-, Lese- und Entwurfsoperationen **immer** den dete
 
 | Thema / Aufgabe | Referenzdatei |
 | :--- | :--- |
-| Drafts (`save-draft`, `replace-draft`, `delete-draft`), `--attach`, Raw-EML, `diagnose-draft` | [`references/drafts-and-attachments.md`](references/drafts-and-attachments.md) |
+| Drafts (`save-draft`, `save-reply-draft`, `save-forward-draft`, `validate-raw-draft`, `list-drafts`, `replace-draft`, `delete-draft`), `--attach`, Raw-EML, `diagnose-draft` | [`references/drafts-and-attachments.md`](references/drafts-and-attachments.md) |
 | Injection-Barrier, Fencing & Quarantäne | [`references/injection-barrier.md`](references/injection-barrier.md) |
 | Sent-Items-Handoff, Ledger-Outcome, Legacy-Import & Konsum-Adapter | [`references/sent-items-handoff.md`](references/sent-items-handoff.md) |
 | `attachment_evaluate`, Entscheidungsregeln & Desk-Signals (`mail-desk.json`) | [`references/attachment-evaluation-and-rules.md`](references/attachment-evaluation-and-rules.md) |
