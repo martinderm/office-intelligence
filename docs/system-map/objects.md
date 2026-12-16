@@ -143,15 +143,19 @@ Reply-Heuristik- und Identitäts-Konfiguration des konsumierenden Workspaces.
   Snapshots bzw. die Git-Historie historisch lesbar; sie erteilen keine
   Kernel-Bindung oder neue Ledgerpflicht.
 
-### 3.5 Task-Desk-Register (Issue #16, Zielverträge)
+### 3.5 Task-Desk-Register (Issue #16; Runtime Issue #191)
 
-Doc-only Zielverträge der beiden `task-desk`-Register im konsumierenden Workspace
-(`memory/evidence/todos/`); vollständig in
+Implementierte Runtime-Verträge der beiden `task-desk`-Register im konsumierenden
+Workspace (`memory/evidence/todos/`); vollständig in
 [`../../skills/task-desk/references/task-schemas.md`](../../skills/task-desk/references/task-schemas.md).
-**Nicht** laufzeitunterstützt und **nicht** mit dem beobachteten Legacy-Bestand
-kompatibel; Aktivierung/Migration separat autorisiert.
+Geschrieben/validiert von `skills/task-desk/scripts/{task_desk_core,task_dispatch,task_reconcile}.py`;
+`task_preflight.py` liest nur. **Nicht** mit dem beobachteten Legacy-Bestand
+(Version 1) kompatibel; v1 bleibt read-only, Aktivierung/Migration separat
+autorisiert. Fehlende Register: nur explizites `--bootstrap-empty-registers`
+(beide fehlend) schreibt leere v2-Register; malformed/unbekannte Versionen
+fail-closed ohne Byte-Änderung.
 
-* **`review-queue.json` (Zielvertrag Version 2):** Root exakt `version: 2`,
+* **`review-queue.json` (Version 2, Runtime):** Root exakt `version: 2`,
   `updated_at` (UTC RFC3339 mit `Z`), `entries`; Eintrag mit `action_id` (UUID4),
   `source` (`{type, id}`), `action_ref` (`{action_id, source}`), `admitted_at`,
   `status` (`pending_triage`, `awaiting_dispatch`, `dispatch_unknown`, `dispatched`,
@@ -164,12 +168,17 @@ kompatibel; Aktivierung/Migration separat autorisiert.
   optional `resolved(outcome: created)`; `resolved` ohne Creation trägt `outcome`
   (`dismissed`/`no_action`) + `reason`. Ein resumed `awaiting_dispatch` ohne
   Nichtversandnachweis geht zuerst `dispatch_unknown`/Review (kein blindes Retry).
-* **`created-tasks.json` (Zielvertrag Version 2):** Root wie oben; Eintrag mit
-  derselben `action_id`/`source`/`action_ref`, `created_at`, `title`, `evidence_ref`
-  (gleicher Wert) und `external_ref` (`{adapter, task_id}`, optional
-  `project_id`/`section_id`) nach bestätigtem Adaptererfolg; 1:1 zu einem
-  `dispatched`- oder `resolved(outcome created)`-Queue-Eintrag; nur letzter
-  bestätigter Snapshot, **kein** Livezustand.
+* **`created-tasks.json` (Version 2, Runtime + additive Lifecycle-Felder):** Root
+  wie oben; Eintrag mit derselben `action_id`/`source`/`action_ref`, `created_at`,
+  `title`, `evidence_ref` (gleicher Wert) und `external_ref` (`{adapter, task_id}`,
+  optional `project_id`/`section_id`) nach bestätigtem Adaptererfolg; 1:1 zu einem
+  `dispatched`- oder `resolved(outcome created)`-Queue-Eintrag. Additiv optional
+  `status` (`open`/`closed`, fehlend = offen) und `closed_at` (RFC3339-Z, nur bei
+  `closed`); `task_reconcile.py` setzt `closed`/`closed_at` für effektiv offene
+  Einträge, deren `external_ref.task_id` nicht mehr in aktiven Todoist-Tasks
+  erscheint (completed vs. deleted nicht behauptet), ohne Identität/Attribution zu
+  ändern und ohne bestehende Einträge zu löschen; `--dry-run` plant nur. Kein
+  Livezustand, keine Multi-File-/SaaS-Atomarität.
 * **Identität/`action_ref`:** Wiedererkennung ausschließlich über vorhandenen
   `action_ref` mit exakt passender `source`; `action_id` ist opak/zufällig (UUID4),
   **nicht** aus Text/Message-ID/Fingerprint abgeleitet. `fingerprint`→`action_id`

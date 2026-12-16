@@ -13,6 +13,13 @@
 | **Normal** | `p3` (Blau) | Standardaufgaben, reguläre Folgeaktivitäten aus Meetings. |
 | **Niedrig** | `p4` (Grau) | "Someday/Maybe", Hintergrundrecherchen, langfristige Ideen. |
 
+**Runtime-Bridge (`task_dispatch.py`):** task-desk speichert `priority` als `p1`–`p4`
+im `routing`-Objekt und übergibt an `create_task.py` ausschließlich den gemappten
+Todoist-Integer `p1→4`, `p2→3`, `p3→2`, `p4→1` (4 = höchste); nie `pN`-Strings.
+`due_string`, `due_date`, `due_lang`, `deadline_date` und `labels` sind reine
+Adapter-only-Felder (nicht im persistierten Register; `due_date: null` bedeutet
+bewusst keine Frist, `due_string`/`due_date` sind gegenseitig exklusiv).
+
 ---
 
 ## 2. Standard für Factored Attribution (einheitlich)
@@ -44,9 +51,10 @@ source.type: <email|meeting|event|chat>
   ([`task-schemas.md`](task-schemas.md) §3) — ein **neuer** Zielvertrag und **nicht**
   die bestehende API-Attribution.
 
-Die Attribution **materialisiert** aus `source` (`type`/`id`) plus dem persistierten
-`evidence_ref={file,anchor}` (beide geprüft, nie erfunden; siehe
-[`task-schemas.md`](task-schemas.md) §2/§4).
+Die Attribution **materialisiert** die Runtime (`task_desk_core.render_attribution`)
+aus `source` (`type`/`id`) plus dem persistierten `evidence_ref={file,anchor}` (beide
+geprüft, nie erfunden; siehe [`task-schemas.md`](task-schemas.md) §2/§4/§10) und
+übergibt sie exakt fünfzeilig als `--description` an `create_task.py`.
 
 ### Beispiele (nur Form, keine personenbezogenen Werte)
 
